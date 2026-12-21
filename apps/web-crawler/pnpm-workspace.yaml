@@ -1,0 +1,8 @@
+packages:
+  - server
+  - extract
+  - upstream/packages/*
+onlyBuiltDependencies:
+  - esbuild
+  - puppeteer
+  - unrs-resolver

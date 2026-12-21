@@ -1,0 +1,25 @@
+# hive-apps
+
+[하이브](https://github.com/hive-ao/hive) 앱 묶음을 만드는 저장소다. 본체(엔진·라이브러리)는 각 공개 저장소가 갖고, 여기는 그 릴리스를 고정한 태그로 받아 설명 파일·시작 스크립트·하이브 전용 코드를 얹는다.
+
+| 앱 id | 폴더 | 본체 | 태그 |
+|---|---|---|---|
+| `autocastify-video` | [apps/autocastify-video](apps/autocastify-video) | autocastify/autocastify-video | `video-v*` |
+| `web-crawler` | [apps/web-crawler](apps/web-crawler) | autocastify/autocastify-crawler | `web-crawler-v*` |
+
+## 설치
+
+```bash
+hivectl app install --from github:hive-ao/hive-apps --app autocastify-video --tag-prefix video-v
+hivectl app install --from github:hive-ao/hive-apps --app web-crawler --tag-prefix web-crawler-v
+```
+
+🔴 태그를 직접 적지(`@태그`) 않는다 — 접두가 저장되지 않아 `app update`가 다른 앱의 릴리스를 따라간다. 업데이트는 `hivectl app update <id>`.
+
+영상 편집기는 `ffmpeg`(`ffprobe` 포함), 웹수집기는 node와 Chrome이 있어야 한다. 영상 묶음은 darwin-arm64·linux-amd64뿐이다.
+
+## 새 버전 내기
+
+1. 본체 저장소에서 태그를 달아 릴리스한다.
+2. 그 앱의 `upstream.env`를 새 태그로 올리고 커밋한다(웹수집기는 `./fetch-upstream.sh && pnpm install`로 잠금 파일도).
+3. 여기서 `video-v<버전>`·`web-crawler-v<버전>` 태그를 단다.

@@ -1,0 +1,27 @@
+name: release-video
+
+# video-v* 태그를 밀면 영상 편집기 앱 묶음을 만들어 그 태그의 릴리스에 올린다.
+on:
+  push:
+    tags: ["video-v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: 묶음 만들기
+        run: |
+          version="${GITHUB_REF_NAME#video-v}"
+          apps/autocastify-video/package.sh darwin arm64 "$version"
+          apps/autocastify-video/package.sh linux amd64 "$version"
+      - name: 릴리스에 올리기
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "$TAG" --notes "영상 편집기 $TAG" --latest=false
+          gh release upload "$TAG" dist/*.zip dist/*.zip.sha256 --clobber

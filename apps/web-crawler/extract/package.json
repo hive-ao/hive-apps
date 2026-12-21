@@ -1,0 +1,17 @@
+{
+  "name": "@hive-apps/web-crawler-extract",
+  "version": "1.1.0",
+  "private": true,
+  "description": "추출 엔진의 분석 워커를 하이브 세션으로 돌리는 CLI",
+  "type": "module",
+  "bin": {
+    "autocast-extract-hive": "dist/main.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@autocast/extract-engine": "workspace:*"
+  }
+}
