@@ -8,7 +8,7 @@
 hivectl app install --from github:hive-ao/hive-apps --app web-crawler --tag-prefix web-crawler-v
 ```
 
-`web-crawler-v*` 태그를 push하면 `.github/workflows/release-web-crawler.yml`이 `web-crawler-<darwin|linux|windows>-<arm64|amd64>.zip`과 `.sha256`을 그 태그 릴리스에 올린다. 묶음은 서버를 한 파일(`server.mjs`)로 번들한 것이라 node만 있으면 돌고 Chrome은 담지 않는다(`requires: ["node","chrome"]`).
+`web-crawler-v*` 태그를 push하면 `.github/workflows/release-web-crawler.yml`이 `web-crawler-<darwin|linux|windows>-<arm64|amd64>.zip`과 `.sha256`을 그 태그 릴리스에 올린다. 묶음은 서버를 한 파일(`server.mjs`)로 번들한 것이라 node만 있으면 돌고 Chrome은 담지 않는다(`requires: ["node"]` — Chrome은 앱이 OS 표준 설치 경로에서 찾아 PATH 검사에 올리지 않는다).
 
 로컬에서 묶기: `./fetch-upstream.sh && pnpm install && pnpm build && node pack.mjs --skip-build` → `dist/release/`.
 
