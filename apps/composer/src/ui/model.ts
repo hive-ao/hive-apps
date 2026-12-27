@@ -5,7 +5,9 @@
  * @since 2026-12-28
  */
 import { instrument } from "../core/instruments.js";
-import { sectionBeats, tonicClass, type Key, type Note, type Section, type SongContent, type Track } from "../core/song.js";
+import { sectionBeats, type Note, type Section, type SongContent, type Track } from "../core/song.js";
+
+export { keyName } from "../core/song.js";
 
 /** 음표를 옮기고 늘이는 눈금(박). */
 export const STEP = 0.25;
@@ -14,12 +16,6 @@ export const STEP = 0.25;
 export function formatTime(seconds: number): string {
   const s = Math.max(0, Math.floor(seconds));
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
-}
-
-const TONIC_NAMES = ["다", "올림다", "라", "내림마", "마", "바", "올림바", "사", "내림가", "가", "내림나", "나"];
-
-export function keyName(key: Key): string {
-  return `${TONIC_NAMES[tonicClass(key.tonic)]}${key.mode === "major" ? "장조" : "단조"}`;
 }
 
 const PITCH_NAMES = ["도", "도♯", "레", "레♯", "미", "파", "파♯", "솔", "솔♯", "라", "라♯", "시"];

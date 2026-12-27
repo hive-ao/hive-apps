@@ -5,7 +5,7 @@
  * @since 2026-12-28
  */
 import { instrument, pitchName } from "./instruments.js";
-import { beatsPerBar, sectionBeats, tonicClass, type Key, type Note, type Section, type SongContent, type Track } from "./song.js";
+import { beatsPerBar, keyName, sectionBeats, tonicClass, type Key, type Note, type Section, type SongContent, type Track } from "./song.js";
 
 export type Rule = "overflow" | "range" | "empty" | "scale" | "repeat";
 
@@ -77,7 +77,7 @@ export function checkSong(song: SongContent): CheckResult {
           add("error", "range", section, track, start, `${pitchName(pitch)}(${pitch})은 ${inst.name} 음역 ${low}~${high} 밖이다`);
         }
         if (!allowed.has(pitch % 12)) {
-          add("error", "scale", section, track, start, `${pitchName(pitch)}은 ${key.tonic} ${key.mode} 음계에 없다(일부러 쓴 음이면 borrowed에 ${pitch % 12}을 적는다)`);
+          add("error", "scale", section, track, start, `${pitchName(pitch)}은 ${keyName(key)} 음계에 없다(일부러 쓴 음이면 borrowed에 ${pitch % 12}을 적는다)`);
         }
       }
     }

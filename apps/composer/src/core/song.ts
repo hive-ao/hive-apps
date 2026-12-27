@@ -67,6 +67,13 @@ export function tonicClass(tonic: string): number {
   return TONICS[tonic]!;
 }
 
+const TONIC_NAMES = ["다", "올림다", "라", "내림마", "마", "바", "올림바", "사", "내림가", "가", "내림나", "나"];
+
+/** 조 이름(「다장조」) — 화면과 검사 글이 같이 쓴다. */
+export function keyName(key: Key): string {
+  return `${TONIC_NAMES[tonicClass(key.tonic)]}${key.mode === "major" ? "장조" : "단조"}`;
+}
+
 /** 한 마디의 길이(박 = 4분음표). */
 export function beatsPerBar([num, den]: [number, number]): number {
   return (num * 4) / den;

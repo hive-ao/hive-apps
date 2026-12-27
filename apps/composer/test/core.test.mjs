@@ -85,6 +85,12 @@ test('틀린 것을 하나씩 넣으면 그 규칙만 구간·트랙·마디·�
   }
 });
 
+test('조 이탈 글은 화면과 같은 한국어 조 이름으로 적는다', () => {
+  const content = major();
+  content.sections[0].notes.mel[0] = [0, 4, 61, 90];
+  assert.equal(check(content).findings[0].text, 'a · 멜로디 · 1마디 1박: C#4은 다장조 음계에 없다(일부러 쓴 음이면 borrowed에 1을 적는다)');
+});
+
 test('borrowed에 적은 음은 안 잡힌다', () => {
   const content = major();
   content.sections[0].notes.mel[0] = [0, 4, 61, 90];
