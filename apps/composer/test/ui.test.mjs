@@ -334,6 +334,70 @@ test('다른 쪽의 고침이 저절로 보이고, 옛 판에서 고친 것은 �
   }
 });
 
+/** 다음 곡 읽기 하나를 붙잡는다 — 답은 그때 것을 받아 두고 `release()`에서 넘긴다. */
+async function holdRead(page, id) {
+  let release, caught;
+  const gate = new Promise((done) => (release = done));
+  const held = new Promise((done) => (caught = done));
+  let armed = true;
+  await page.route(`**/ui/songs/${id}`, async (route) => {
+    if (!armed || route.request().method() !== 'GET') return route.continue();
+    armed = false;
+    const response = await route.fetch();
+    caught();
+    await gate;
+    await route.fulfill({ response });
+  });
+  return { held, release };
+}
+
+test('저장 뒤 읽는 사이에 잇달아 고쳐도 고른 음표가 남는다', async () => {
+  const id = await freshSong();
+  const { page, frame, inner, errors } = await open(390, 844);
+  try {
+    await frame.getByText('검사 통과').waitFor();
+    const first = (await stored(id)).sections[0].notes.melody[0];
+    const at = await point(inner, 0);
+    await page.mouse.click(at.x, at.y);
+    const read = await holdRead(page, id);
+    const up = frame.getByRole('button', { name: '위로' });
+    await up.click();
+    await read.held;
+    await up.click();
+    read.release();
+    await until(async () => (await stored(id)).version === 3, '두 번이 저장된다');
+    await frame.getByRole('button', { name: /^판: 3판/ }).waitFor();
+    assert.equal(await up.isEnabled(), true, '고른 음표가 남는다');
+    await up.click();
+    await frame.getByRole('button', { name: /^판: 4판/ }).waitFor();
+    assert.deepEqual((await stored(id)).sections[0].notes.melody[0], [first[0], first[1], first[2] + 3, first[3]]);
+    assert.deepEqual(errors, []);
+  } finally {
+    await page.close();
+  }
+});
+
+test('다른 쪽의 새 판을 읽는 사이에 고친 것은 덮지 않고 거절해 알린다', async () => {
+  const id = await freshSong();
+  const { page, frame, inner } = await open(390, 844);
+  try {
+    await frame.getByText('검사 통과').waitFor();
+    const at = await point(inner, 0);
+    await page.mouse.click(at.x, at.y);
+    const read = await holdRead(page, id);
+    await hive.api('POST', `/${id}/sections/intro`, { base_version: 1, notes: { melody: [[0, 4, 60, 90]] } });
+    await read.held;
+    await frame.getByRole('button', { name: '위로' }).click();
+    read.release();
+    await frame.getByRole('alert').filter({ hasText: '그사이 곡이 바뀌어' }).waitFor();
+    await frame.getByRole('button', { name: '판: 2판, intro 구간 고침' }).waitFor();
+    assert.deepEqual((await stored(id)).sections[0].notes.melody, [[0, 4, 60, 90]]);
+    assert.equal((await stored(id)).version, 2);
+  } finally {
+    await page.close();
+  }
+});
+
 test('검사에 걸린 것을 펼쳐 누르면 그 자리로 간다 · 이름 고치기 · 곡 지우기', async () => {
   const broken = structuredClone(SONG);
   broken.sections[2].notes.bass[3] = [6, 2, 37, 90]; // 조에 없는 음

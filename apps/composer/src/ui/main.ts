@@ -113,20 +113,23 @@ function save(write: (id: string, base: number) => Promise<{ version: number }>,
     if (mine !== epoch) return;
     if (song?.id !== id) return void pending--;
     const { version } = await write(id, base ?? song.version);
-    if (--pending) song = { ...song!, version };
-    else await fetchSong(id);
+    // 남은 고침이 있거나 읽는 사이에 새로 생기면 판 번호만 올린다.
+    if (--pending || !(await fetchSong(id))) song = { ...song!, version };
   });
 }
 
-async function fetchSong(id: string | undefined): Promise<void> {
+/** 읽는 사이에 지금 곡을 고쳤으면 싣지 않고 false — 그 고침의 저장이 끝나며 다시 읽는다. */
+async function fetchSong(id: string | undefined): Promise<boolean> {
   songs = await api.list();
   const wanted = songs.some((s) => s.id === id) ? id : songs[0]?.id;
   if (!wanted) {
     show(undefined, undefined, []);
-    return;
+    return true;
   }
   const [read, list] = await Promise.all([api.read(wanted), api.versions(wanted)]);
+  if (pending && wanted === song?.id) return false;
   show(read.song, read.check, list);
+  return true;
 }
 
 /** 다른 쪽에서 바뀌었을 수 있다 — 저장이 끝난 뒤에 읽는다. */
@@ -229,7 +232,7 @@ function announce(): void {
 }
 
 function pickSong(id: string): void {
-  void enqueue(() => fetchSong(id));
+  void enqueue(async () => void (await fetchSong(id)));
 }
 
 function renderSongs(): void {
