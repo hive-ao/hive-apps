@@ -90,7 +90,7 @@ function guide(): string {
     "# 작곡 안내",
     "",
     "## 곡 형식",
-    `- 곡: title, bpm, meter, key ${KEY_SHAPE}, lyrics?, tracks, sections`,
+    `- 곡: title, bpm, meter [4,4](배열 — 문자열 "4/4"는 거절한다), key ${KEY_SHAPE}, lyrics?, tracks, sections`,
     `- 트랙: ${TRACK_SHAPE}`,
     `- 구간: ${SECTION_SHAPE}. bpm·key를 비우면 곡의 값이다`,
     `- 음표: ${NOTES_SHAPE}. 구간 끝(마디 수 × 한 마디 박)을 넘기지 않는다. 같은 트랙에서 같은 높이는 겹칠 수 없다`,
