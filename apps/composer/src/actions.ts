@@ -212,12 +212,15 @@ export function composerActions(store: SongStore): Record<string, Action> {
         },
         ["song_id", "base_version", "section_id"],
       ),
-      handler: ({ song_id, base_version, section_id, change, ...patch }) =>
-        changed(
-          store.update(id(song_id), base_version, label(change, `${String(section_id)} 구간 고침`), (song) =>
+      handler: ({ song_id, base_version, section_id, change, ...patch }) => {
+        // 판 글은 사람이 아는 구간 이름으로 적는다. 이 호출이 이름을 바꾸면 새 이름이다.
+        const name = patch.name ?? store.read(id(song_id)).sections.find((s) => s.id === section_id)?.name ?? section_id;
+        return changed(
+          store.update(id(song_id), base_version, label(change, `${String(name)} 구간 고침`), (song) =>
             writeSection(song, String(section_id), patch),
           ),
-        ),
+        );
+      },
     },
     song_check: {
       description: "곡 검사 — 구간·트랙·마디·박을 짚어 오류와 주의를 돌려준다",

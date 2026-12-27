@@ -322,7 +322,7 @@ test('다른 쪽의 고침이 저절로 보이고, 옛 판에서 고친 것은 �
     await frame.getByRole('alert').filter({ hasText: '그사이 곡이 바뀌어' }).waitFor();
     assert.deepEqual((await stored(id)).sections[0].notes.melody, [[0, 4, 60, 90]]);
     assert.equal((await stored(id)).version, 3);
-    await frame.getByRole('button', { name: '판: 3판, intro 구간 고침' }).waitFor();
+    await frame.getByRole('button', { name: '판: 3판, 전주 구간 고침' }).waitFor();
 
     // 재생 중에 바뀌면 다음 구간 경계에서 넘어간다.
     await frame.getByRole('button', { name: '재생', exact: true }).click();
@@ -390,9 +390,58 @@ test('다른 쪽의 새 판을 읽는 사이에 고친 것은 덮지 않고 거�
     await frame.getByRole('button', { name: '위로' }).click();
     read.release();
     await frame.getByRole('alert').filter({ hasText: '그사이 곡이 바뀌어' }).waitFor();
-    await frame.getByRole('button', { name: '판: 2판, intro 구간 고침' }).waitFor();
+    await frame.getByRole('button', { name: '판: 2판, 전주 구간 고침' }).waitFor();
     assert.deepEqual((await stored(id)).sections[0].notes.melody, [[0, 4, 60, 90]]);
     assert.equal((await stored(id)).version, 2);
+  } finally {
+    await page.close();
+  }
+});
+
+// [응답 지연 ms, 누른 간격 ms] — 저장과 읽기가 누름과 겹치는 조건들.
+for (const [delay, gap] of [[0, 400], [50, 120], [150, 250], [150, 400], [300, 400]]) {
+  test(`답이 ${delay}ms 늦어도 ${gap}ms 간격으로 더한 음표 다섯 개가 모두 남는다`, { timeout: 60_000 }, async () => {
+    const id = await freshSong({ ...SONG, sections: [{ id: 'intro', name: '전주', bars: 16, notes: { melody: [[0, 1, 72, 90]] } }] });
+    const { page, frame, inner, errors } = await open(1440, 900);
+    try {
+      await frame.getByText('검사 통과').or(frame.getByRole('button', { name: /^검사/ })).first().waitFor();
+      const at = await point(inner, 0);
+      await page.mouse.click(at.x, at.y);
+      let waiting = 0;
+      await page.route('**/ui/songs**', async (route) => {
+        waiting++;
+        const response = await route.fetch();
+        await new Promise((done) => setTimeout(done, delay));
+        await route.fulfill({ response });
+        waiting--;
+      });
+      for (let i = 0; i < 5; i++) {
+        await frame.getByRole('button', { name: '더하기' }).click();
+        await page.waitForTimeout(gap);
+      }
+      // 줄 선 저장이 다 끝날 때까지 — 요청이 1초 동안 없으면 끝난 것이다.
+      for (let quiet = 0; quiet < 20; quiet = waiting ? 0 : quiet + 1) await page.waitForTimeout(50);
+      assert.equal((await stored(id)).sections[0].notes.melody.length, 6);
+      assert.deepEqual(errors, []);
+    } finally {
+      await page.close();
+    }
+  });
+}
+
+test('판 글은 구간 이름으로 보인다 — 옛 글의 구간 id도, 직접 적은 글은 그대로', async () => {
+  const id = await freshSong({ ...SONG, sections: [section('chorus2', '후렴 2', 2)] });
+  const write = (base_version, extra) => hive.api('POST', `/${id}/sections/chorus2`, { base_version, notes: { melody: [[0, 4, 60, 90]] }, ...extra });
+  await write(1, { change: 'chorus2 구간 고침' }); // 0.2.0이 저장한 글
+  await write(2, {});
+  await write(3, { change: 'chorus2를 더 밝게' });
+  assert.equal((await hive.api('GET', `/${id}/versions`)).versions[2].change, '후렴 2 구간 고침');
+  const { page, frame } = await open(1440, 900);
+  try {
+    await frame.getByRole('button', { name: '판: 4판, chorus2를 더 밝게' }).click();
+    for (const name of ['3판, 후렴 2 구간 고침', '2판, 후렴 2 구간 고침', '4판, chorus2를 더 밝게']) {
+      await frame.getByRole('option', { name }).or(frame.getByRole('menuitemradio', { name })).first().waitFor();
+    }
   } finally {
     await page.close();
   }

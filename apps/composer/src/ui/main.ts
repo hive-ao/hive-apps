@@ -271,6 +271,12 @@ function renderSongs(): void {
   );
 }
 
+/** 구간 id로 적힌 옛 판의 글은 지금 곡의 구간 이름으로 보인다. */
+function changeText(current: Song, change: string): string {
+  const named = current.sections.find((s) => change === `${s.id} 구간 고침`);
+  return named ? `${named.name} 구간 고침` : change;
+}
+
 function renderHead(): void {
   if (!song) return replaceKeepingFocus(headBox);
   const current = song;
@@ -294,7 +300,7 @@ function renderHead(): void {
     h("span", { class: "sp" }),
     select(
       "판",
-      [...versions].reverse().map((v) => ({ value: String(v.version), label: `${v.version}판, ${v.change}` })),
+      [...versions].reverse().map((v) => ({ value: String(v.version), label: `${v.version}판, ${changeText(current, v.change)}` })),
       String(current.version),
       (value) => {
         const version = Number(value);
