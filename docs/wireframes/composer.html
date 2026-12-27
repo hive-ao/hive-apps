@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>작곡 앱 시안</title>
+<meta name="description" content="하이브 작곡 앱 화면 시안. 곡 목록, 구간, 트랙, 피아노 롤, 재생 줄. 소리는 나지 않는다.">
+<style>
+:root{color-scheme:light;--background:oklch(.985 .002 247);--foreground:oklch(.21 .03 264);--card:oklch(1 0 0);--primary:oklch(.55 .2 264);--primary-foreground:oklch(.985 0 0);--muted:oklch(.96 .005 247);--muted-foreground:oklch(.5 .02 257);--border:oklch(.9 .006 247);--success:oklch(.5 .14 149);--radius:.5rem}
+@media(prefers-color-scheme:dark){:root{color-scheme:dark;--background:oklch(.17 .02 264);--foreground:oklch(.97 .003 247);--card:oklch(.21 .025 264);--primary:oklch(.68 .17 264);--primary-foreground:oklch(.17 .02 264);--muted:oklch(.27 .025 264);--muted-foreground:oklch(.72 .02 257);--border:oklch(.32 .02 264);--success:oklch(.75 .15 149)}}
+*{box-sizing:border-box}
+body{margin:0;height:100dvh;display:grid;grid-template:auto minmax(0,1fr) auto/208px minmax(0,1fr);background:var(--background);color:var(--foreground);font:13px/1.45 system-ui,"Apple SD Gothic Neo","Noto Sans KR",sans-serif}
+button,select{font:inherit;color:inherit;background:var(--card);border:1px solid var(--border);border-radius:calc(var(--radius) - 2px);height:30px;padding:0 10px;cursor:pointer;white-space:nowrap}
+button:focus-visible,select:focus-visible,input:focus-visible,canvas:focus-visible{outline:2px solid var(--primary);outline-offset:1px}
+button.on{background:color-mix(in srgb,var(--primary) 14%,var(--card));border-color:var(--primary)}
+.sub{color:var(--muted-foreground);font-size:12px}
+.songs{grid-row:1/3;border-right:1px solid var(--border);padding:12px 8px;overflow:auto}
+.songs h2{font-size:12.5px;margin:0 8px 8px;color:var(--muted-foreground);font-weight:600}
+.song{display:block;width:100%;height:auto;text-align:left;background:none;border-color:transparent;padding:7px 8px}
+.song b{display:block;font-weight:600;overflow:hidden;text-overflow:ellipsis}
+.song.on{background:var(--muted);border-color:transparent}
+.head{padding:12px 16px 10px;display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;border-bottom:1px solid var(--border)}
+.head h1{font-size:17px;margin:0;line-height:1.2}.head .sp{flex:1}
+.pick{display:none}
+.ok{color:var(--success);font-weight:600}
+.main{display:flex;flex-direction:column;min-height:0;min-width:0;padding:12px 16px 0;gap:10px}
+.secs{display:flex;gap:3px;overflow-x:auto;flex:none;padding:2px}
+.sec{flex:var(--bars) 0 auto;min-width:74px;height:auto;padding:6px 10px;text-align:left}
+.sec b{display:block;font-weight:600}.sec .sub{font-variant-numeric:tabular-nums}
+.tracks{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;flex:none}
+.track{border:1px solid var(--border);border-radius:var(--radius);background:var(--card);padding:6px 8px;display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:4px 8px;align-items:center}
+.track.on{border-color:var(--primary)}
+.track .nm{border:0;background:none;padding:0;height:24px;text-align:left;font-weight:600;overflow:hidden;text-overflow:ellipsis}
+.dot{width:10px;height:10px;border-radius:3px;background:var(--c)}
+.track button.mute{height:24px;padding:0 8px;font-size:12px}
+.track select{grid-column:1/3;height:26px;padding:0 4px;min-width:0}
+.track input{width:64px;accent-color:var(--primary)}
+.track.off{opacity:.55}
+.roll{flex:1;min-height:0;border:1px solid var(--border);border-radius:var(--radius);overflow:auto;background:var(--card);position:relative}
+.roll canvas{display:block;touch-action:pan-x pan-y}
+.edit{display:flex;gap:6px;align-items:center;flex:none;flex-wrap:wrap;min-height:30px}
+.bar{grid-column:2;display:flex;gap:10px;align-items:center;padding:10px 16px 12px}
+.bar .play{background:var(--primary);color:var(--primary-foreground);border-color:var(--primary);min-width:76px;height:34px;font-weight:600}
+.bar .stop{height:34px}
+.bar input{flex:1;min-width:60px;accent-color:var(--primary)}
+.time{font-variant-numeric:tabular-nums;white-space:nowrap}
+@media(max-width:700px){
+ body{grid-template-columns:minmax(0,1fr)}
+ .songs{display:none}.bar{grid-column:1;padding:8px 12px 12px;gap:8px;border-top:1px solid var(--border)}
+ button,select{height:36px}
+ .head{padding:10px 12px;gap:8px}.head h1{display:none}.pick{display:block;flex:1;min-width:0;font-weight:600}.head .sp{display:none}
+ .pick{flex:1 0 100%}.head .meta{flex:1;white-space:nowrap}.head select:not(.pick){width:80px}
+ .main{padding:8px 12px;gap:8px}
+ .sec{flex:none}
+ .tracks{display:flex;overflow-x:auto;margin:0 -12px;padding:0 12px}.track{flex:0 0 172px}
+ .track button.mute,.track .nm{height:32px}.track select{height:34px}
+ .bar .play,.bar .stop{height:44px}
+ .edit .hint{display:none}.edit{gap:4px}.edit>span{flex:1 0 100%}.edit button{flex:1;padding:0 4px}.bar{flex-wrap:wrap}.bar input{order:-2;flex:1}.bar .time{order:-1}.bar::before{content:"";order:0;flex:0 0 100%;height:0}.bar button{flex:1;height:44px}
+}
+</style></head><body>
+<nav class="songs" aria-label="곡 목록"><h2>곡</h2>
+<button class="song on"><b>비 갠 저녁</b><span class="sub">다장조, 1분 24초</span></button>
+<button class="song"><b>첫차</b><span class="sub">가단조, 2분 08초</span></button>
+<button class="song"><b>느린 오후</b><span class="sub">바장조, 1분 02초</span></button></nav>
+<header class="head"><h1>비 갠 저녁</h1>
+<select class="pick" aria-label="곡"><option>비 갠 저녁</option><option>첫차</option><option>느린 오후</option></select>
+<span class="sub meta">다장조, 4/4, 76</span><span class="ok chk">검사 통과</span><span class="sp"></span>
+<select aria-label="판"><option>7판</option><option>6판, 후렴 고침</option><option>5판, 음표 옮김</option></select>
+<select aria-label="곡 메뉴"><option>메뉴</option><option>MIDI로 내려받기</option><option>WAV로 내려받기</option><option>이름 고치기</option><option>가사</option><option>곡 지우기</option></select></header>
+<main class="main"><div class="secs" id="secs" role="group" aria-label="구간"></div>
+<div class="tracks" id="tracks"></div>
+<div class="edit" id="edit"></div>
+<div class="roll" id="roll"><canvas id="cv" tabindex="0" aria-label="피아노 롤"></canvas></div></main>
+<footer class="bar"><button class="play" id="play">재생</button><button class="stop" id="stop">처음으로</button><button id="loop">구간 되풀이</button><input type="range" id="pos" min="0" max="1000" value="0" aria-label="재생 위치"><span class="time" id="time"></span></footer>
+<script>
+const SEC=[['전주',4,76],['1절',8,76],['후렴',8,92],['간주',2,76],['마무리',4,70]];
+const TR=[['멜로디','피아노',250],['코드','피아노',160],['베이스','신스 베이스',55],['드럼','드럼',330]];
+const col=i=>`oklch(${matchMedia('(prefers-color-scheme:dark)').matches?.74:.58} .14 ${TR[i][2]})`;
+const CH=[[60,64,67],[57,60,64],[53,57,60],[55,59,62]],SC=[60,62,64,65,67,69,71,72,74,76,77,79,81];
+const data=SEC.map(([,bars],s)=>{const t=[[],[],[],[]];for(let b=0;b<bars;b++){const c=CH[b%4];
+ c.forEach(p=>t[1].push([b*4,3.8,p]));t[2].push([b*4,1.8,c[0]-24],[b*4+2,1.8,c[0]-24]);
+ const pat=s===2?[0,.5,1,1.5,2,3]:[0,1,2.5];pat.forEach((x,i)=>t[0].push([b*4+x,(pat[i+1]??4)-x-.08,SC[(b*3+i*2+s*2)%7+(s===2?6:3)]]));
+ for(let q=0;q<4;q++){t[3].push([b*4+q,.25,42]);if(q%2===0)t[3].push([b*4+q,.25,36]);else t[3].push([b*4+q,.25,38])}}return t});
+let sec=2,tr=0,sel=5,playing=false,loop=false,pos=0,off=new Set(),drag=null;
+const $=id=>document.getElementById(id),cv=$('cv'),g=cv.getContext('2d');
+const NN=['도','도♯','레','레♯','미','파','파♯','솔','솔♯','라','라♯','시'],nm=p=>NN[p%12]+(Math.floor(p/12)-1);
+const secLen=i=>SEC[i][1]*4*60/SEC[i][2],total=SEC.reduce((a,_,i)=>a+secLen(i),0),startOf=i=>SEC.slice(0,i).reduce((a,_,j)=>a+secLen(j),0);
+const fmt=s=>Math.floor(s/60)+':'+String(Math.floor(s%60)).padStart(2,'0');
+const css=n=>getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+let RH=15,BW=30;const KW=44,HH=20;let lo=0,hi=0;
+function range(){const ps=data[sec][tr].map(n=>n[2]);lo=Math.min(...ps)-4;hi=Math.max(...ps)+4;const need=Math.floor(($('roll').clientHeight-HH)/RH);while(hi-lo+1<need){hi++;if(hi-lo+1<need)lo--}}
+function draw(){const beats=SEC[sec][1]*4,vis=$('roll').clientWidth-KW,ph=innerWidth<=700;RH=ph?20:15;BW=Math.max(ph?44:26,vis/beats);if(!drag)range();
+ const w=KW+beats*BW,h=HH+(hi-lo+1)*RH,d=devicePixelRatio||1;cv.width=w*d;cv.height=h*d;cv.style.width=w+'px';cv.style.height=h+'px';g.setTransform(d,0,0,d,0,0);
+ const fg=css('--foreground'),mu=css('--muted'),bo=css('--border'),mf=css('--muted-foreground');g.clearRect(0,0,w,h);g.font='11px system-ui';g.textBaseline='middle';
+ for(let p=lo;p<=hi;p++){const y=HH+(hi-p)*RH;if([1,3,6,8,10].includes(p%12)){g.fillStyle=mu;g.fillRect(KW,y,w,RH)}if(p%12===0){g.fillStyle=bo;g.fillRect(0,y+RH-1,w,1);g.fillStyle=mf;g.fillText(nm(p),8,y+RH/2)}}
+ for(let b=0;b<=beats;b++){g.globalAlpha=b%4?.45:1;g.fillStyle=bo;g.fillRect(KW+b*BW,b%4?HH:0,1,h);g.globalAlpha=1;if(b%4===0&&b<beats){g.fillStyle=mf;g.fillText(b/4+1+'마디',KW+b*BW+5,HH/2)}}
+ data[sec].forEach((ns,i)=>{if(i===tr||i===3||tr===3)return;g.globalAlpha=.16;g.fillStyle=col(i);ns.forEach(n=>{if(n[2]>=lo&&n[2]<=hi)g.fillRect(KW+n[0]*BW,HH+(hi-n[2])*RH+2,n[1]*BW-1,RH-4)});g.globalAlpha=1});
+ data[sec][tr].forEach((n,i)=>{const x=KW+n[0]*BW,y=HH+(hi-n[2])*RH+1;g.fillStyle=col(tr);g.beginPath();g.roundRect(x,y,Math.max(n[1]*BW-1,5),RH-2,3);g.fill();if(i===sel){g.strokeStyle=fg;g.lineWidth=2;g.stroke()}});
+ const local=pos-startOf(sec);if(local>=0&&local<=secLen(sec)){g.fillStyle=fg;g.fillRect(KW+local/secLen(sec)*beats*BW,0,1.5,h)}}
+function ui(){$('secs').replaceChildren(...SEC.map(([n,b,t],i)=>{const e=document.createElement('button');e.className='sec'+(i===sec?' on':'');e.style.setProperty('--bars',b);e.setAttribute('aria-pressed',i===sec);e.innerHTML=`<b>${n}</b><span class="sub">${b}마디, ${t}</span>`;e.onclick=()=>{sec=i;sel=0;pos=startOf(i);ui()};return e}));
+ $('tracks').replaceChildren(...TR.map(([n,ins],i)=>{const e=document.createElement('div');e.className='track'+(i===tr?' on':'')+(off.has(i)?' off':'');e.style.setProperty('--c',col(i));
+  e.innerHTML=`<span class="dot"></span><button class="nm" aria-pressed="${i===tr}">${n}</button><button class="mute${off.has(i)?' on':''}">${off.has(i)?'켜기':'끄기'}</button><select aria-label="${n} 악기"><option>${ins}</option></select><input type="range" value="${80-i*8}" aria-label="${n} 음량">`;
+  e.querySelector('.nm').onclick=()=>{tr=i;sel=0;ui()};e.querySelector('.mute').onclick=()=>{off.has(i)?off.delete(i):off.add(i);ui()};return e}));edit();draw()}
+function edit(){const n=data[sec][tr][sel],e=$('edit');if(!n){e.innerHTML='<span class="sub">음표를 누르면 고칠 수 있다</span>';return}
+ e.innerHTML=`<span>${Math.floor(n[0]/4)+1}마디 ${n[0]%4+1}박, ${nm(n[2])}</span>`;[['위로',()=>n[2]++],['아래로',()=>n[2]--],['짧게',()=>n[1]=Math.max(.25,n[1]-.25)],['길게',()=>n[1]+=.25],['지우기',()=>{data[sec][tr].splice(sel,1);sel=-1}]].forEach(([t,f])=>{const b=document.createElement('button');b.textContent=t;b.onclick=()=>{f();edit();draw()};e.append(b)});
+ const h=document.createElement('span');h.className='sub hint';h.textContent='음표를 끌어 옮기고, 빈 칸을 두 번 눌러 더한다';e.append(h)}
+function at(ev){const r=cv.getBoundingClientRect();return[(ev.clientX-r.left-KW)/BW,hi-Math.floor((ev.clientY-r.top-HH)/RH)]}
+cv.onpointerdown=ev=>{const[x,p]=at(ev),i=data[sec][tr].findIndex(n=>n[2]===p&&x>=n[0]&&x<=n[0]+Math.max(n[1],.3));if(i<0)return;sel=i;drag=[x-data[sec][tr][i][0]];cv.setPointerCapture(ev.pointerId);edit();draw()};
+cv.onpointermove=ev=>{if(!drag)return;const[x,p]=at(ev),n=data[sec][tr][sel];n[0]=Math.max(0,Math.min(SEC[sec][1]*4-n[1],Math.round((x-drag[0])*4)/4));n[2]=Math.max(lo,Math.min(hi,p));edit();draw()};
+cv.onpointerup=cv.onpointercancel=()=>{drag=null};
+cv.ondblclick=ev=>{const[x,p]=at(ev);if(x<0)return;data[sec][tr].push([Math.floor(x*2)/2,.5,p]);sel=data[sec][tr].length-1;edit();draw()};
+function tick(){$('pos').value=pos/total*1000;$('time').textContent=fmt(pos)+' / '+fmt(total)}
+let last=0;function frame(t){if(!playing)return;pos+=(t-last)/1000;last=t;const end=startOf(sec)+secLen(sec);if(pos>=end){if(loop)pos=startOf(sec);else if(sec<SEC.length-1){sec++;sel=-1;ui()}else{pos=0;sec=0;toggle();ui()}}tick();draw();requestAnimationFrame(frame)}
+function toggle(){playing=!playing;$('play').textContent=playing?'멈춤':'재생';last=performance.now();if(playing)requestAnimationFrame(frame)}
+$('play').onclick=toggle;$('stop').onclick=()=>{pos=0;sec=0;sel=0;ui();tick()};$('loop').onclick=e=>{loop=!loop;e.target.classList.toggle('on',loop);e.target.setAttribute('aria-pressed',loop)};
+$('pos').oninput=e=>{pos=Math.min(e.target.value/1000*total,total-.01);sec=SEC.findIndex((_,i)=>pos<startOf(i)+secLen(i));sel=-1;ui();tick()};
+addEventListener('resize',draw);matchMedia('(prefers-color-scheme:dark)').addEventListener('change',ui);
+pos=startOf(2)+6;ui();tick();
+</script></body></html>
