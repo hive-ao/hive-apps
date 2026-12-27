@@ -334,14 +334,14 @@ test('다른 쪽의 고침이 저절로 보이고, 옛 판에서 고친 것은 �
   }
 });
 
-/** 다음 곡 읽기 하나를 붙잡는다 — 답은 그때 것을 받아 두고 `release()`에서 넘긴다. */
-async function holdRead(page, id) {
+/** 다음 곡 읽기(또는 `method` 요청) 하나를 붙잡는다 — 답은 그때 것을 받아 두고 `release()`에서 넘긴다. */
+async function holdRead(page, path, method = 'GET') {
   let release, caught;
   const gate = new Promise((done) => (release = done));
   const held = new Promise((done) => (caught = done));
   let armed = true;
-  await page.route(`**/ui/songs/${id}`, async (route) => {
-    if (!armed || route.request().method() !== 'GET') return route.continue();
+  await page.route(`**/ui/songs/${path}`, async (route) => {
+    if (!armed || route.request().method() !== method) return route.fallback();
     armed = false;
     const response = await route.fetch();
     caught();
@@ -393,6 +393,65 @@ test('다른 쪽의 새 판을 읽는 사이에 고친 것은 덮지 않고 거�
     await frame.getByRole('button', { name: '판: 2판, intro 구간 고침' }).waitFor();
     assert.deepEqual((await stored(id)).sections[0].notes.melody, [[0, 4, 60, 90]]);
     assert.equal((await stored(id)).version, 2);
+  } finally {
+    await page.close();
+  }
+});
+
+/** 곡 A를 연 채 곡 B를 만들고, B 읽기를 붙잡은 채 목록에서 고른다. */
+async function switching() {
+  const a = await freshSong({ ...SONG, title: '앞 곡' });
+  const view = await open(1440, 900);
+  await view.frame.getByRole('heading', { name: '앞 곡' }).waitFor();
+  const b = (await hive.api('POST', '', { ...SONG, title: '새로 고른 곡' })).song_id;
+  const inList = view.frame.getByRole('navigation', { name: '곡 목록' }).getByRole('button', { name: /새로 고른 곡/ });
+  await inList.waitFor();
+  const at = await point(view.inner, 0);
+  await view.page.mouse.click(at.x, at.y);
+  const read = await holdRead(view.page, b);
+  await inList.click();
+  await read.held;
+  return { ...view, a, b, read, up: view.frame.getByRole('button', { name: '위로' }) };
+}
+
+test('다른 곡을 읽는 사이에 고친 것은 앞 곡에 저장하고, 화면은 새 곡에 남는다', { timeout: 60_000 }, async () => {
+  const { page, frame, errors, a, b, read, up } = await switching();
+  try {
+    const [first] = (await stored(a)).sections[0].notes.melody;
+    const other = await stored(b);
+    await up.click();
+    await up.click();
+    read.release();
+    await until(async () => (await stored(a)).version === 3, '앞 곡에 두 번 저장된다');
+    assert.deepEqual((await stored(a)).sections[0].notes.melody[0], [first[0], first[1], first[2] + 2, first[3]]);
+    await frame.getByRole('heading', { name: '새로 고른 곡' }).waitFor();
+    await frame.getByRole('button', { name: '판: 1판, 새 곡' }).waitFor();
+    assert.deepEqual(await stored(b), other);
+    assert.deepEqual(errors, []);
+  } finally {
+    await page.close();
+  }
+});
+
+test('앞 곡에 저장하지 못하면 알리고, 그 뒤 새 곡에서 고친 것은 저장한다', { timeout: 60_000 }, async () => {
+  const { page, frame, inner, a, b, read, up } = await switching();
+  try {
+    await hive.api('POST', `/${a}/sections/intro`, { base_version: 1, notes: { melody: [[0, 4, 60, 90]] } });
+    const write = await holdRead(page, `${a}/sections/intro`, 'POST');
+    await up.click();
+    read.release();
+    await write.held;
+    await frame.getByRole('heading', { name: '새로 고른 곡' }).waitFor();
+    const [first] = (await stored(b)).sections[0].notes.melody;
+    const at = await point(inner, 0);
+    await page.mouse.click(at.x, at.y);
+    await up.click();
+    write.release();
+    await frame.getByRole('alert').filter({ hasText: '「앞 곡」' }).waitFor();
+    await until(async () => (await stored(b)).version === 2, '새 곡의 고침이 저장된다');
+    assert.equal((await stored(b)).sections[0].notes.melody[0][2], first[2] + 1);
+    assert.deepEqual((await stored(a)).sections[0].notes.melody, [[0, 4, 60, 90]]);
+    await frame.getByRole('heading', { name: '새로 고른 곡' }).waitFor();
   } finally {
     await page.close();
   }

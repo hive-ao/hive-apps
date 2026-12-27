@@ -49,8 +49,10 @@ let spans: Span[] = [];
 let duration = 0;
 /** 저장·읽기를 한 줄로 세운다. */
 let queue: Promise<void> = Promise.resolve();
-/** 저장이 거절되면 올려서, 그 뒤에 줄 서 있던 고침을 버린다. */
-let epoch = 0;
+/** 곡마다 저장이 거절된 횟수 — 오르면 그 곡에 줄 서 있던 고침을 버린다. */
+const rejected = new Map<string, number>();
+/** 화면에서 벗어난 곡의 판 번호 — 그 곡에 남은 고침이 바탕으로 한다. */
+const left = new Map<string, number>();
 /** 줄 서 있는 고침 수 — 남아 있으면 새로 읽지 않는다(화면의 앞선 고침을 지우지 않고, 남의 고침을 덮지 않게). */
 let pending = 0;
 let loading: Promise<void> = Promise.resolve();
@@ -94,27 +96,46 @@ const color = (index: number) => {
 // ── 읽기와 저장 ──
 
 function enqueue(job: () => Promise<void>): Promise<void> {
-  queue = queue.then(job).catch(async (error: unknown) => {
-    epoch++;
-    pending = 0;
-    const conflict = error instanceof ApiError && error.status === 409;
-    say(conflict ? "그사이 곡이 바뀌어 고친 것을 저장하지 않았습니다. 새 판을 보여 드립니다." : `저장하지 못했습니다: ${(error as Error).message}`);
-    await fetchSong(song?.id).catch(() => say("곡을 읽지 못했습니다"));
-  });
+  queue = queue.then(job).catch((error: unknown) => fail(error));
   return queue;
 }
 
-/** 고침을 저장한다. 판 번호는 앞 고침이 저장된 뒤의 것을 싣는다. */
+/** 실패를 알리고 지금 곡을 다시 읽는다. `other`는 저장하지 못한 곡이 화면의 곡이 아닐 때의 이름. */
+async function fail(error: unknown, other?: string): Promise<void> {
+  const conflict = error instanceof ApiError && error.status === 409;
+  const name = other === undefined ? "" : `「${other}」 `;
+  say(
+    conflict
+      ? `${name}그사이 곡이 바뀌어 고친 것을 저장하지 않았습니다.${name ? "" : " 새 판을 보여 드립니다."}`
+      : `${name}저장하지 못했습니다: ${(error as Error).message}`,
+  );
+  await fetchSong(song?.id).catch(() => say("곡을 읽지 못했습니다"));
+}
+
+/** 고침을 저장한다. 판 번호는 앞 고침이 저장된 뒤의 것을 싣는다. 그사이 다른 곡을 골라도 고친 곡에 저장한다. */
 function save(write: (id: string, base: number) => Promise<{ version: number }>, base?: number): void {
-  const id = song!.id;
-  const mine = epoch;
+  const { id, title } = song!;
+  const mine = rejected.get(id) ?? 0;
   pending++;
   void enqueue(async () => {
-    if (mine !== epoch) return;
-    if (song?.id !== id) return void pending--;
-    const { version } = await write(id, base ?? song.version);
+    pending--;
+    // 앞 고침이 거절된 곡이면 버린다(이미 알렸다). 마지막이면 화면을 저장된 판으로 맞춘다.
+    if (mine !== (rejected.get(id) ?? 0)) {
+      if (!pending) await fetchSong(song?.id);
+      return;
+    }
+    let version: number;
+    try {
+      ({ version } = await write(id, base ?? (song?.id === id ? song.version : left.get(id)!)));
+    } catch (error) {
+      rejected.set(id, mine + 1);
+      return fail(error, song?.id === id ? undefined : title);
+    }
     // 남은 고침이 있거나 읽는 사이에 새로 생기면 판 번호만 올린다.
-    if (--pending || !(await fetchSong(id))) song = { ...song!, version };
+    const read = !pending && (await fetchSong(song?.id));
+    if (read) return;
+    if (song?.id === id) song = { ...song, version };
+    else left.set(id, version);
   });
 }
 
@@ -147,6 +168,7 @@ function reload(): Promise<void> {
 function show(next: Song | undefined, nextCheck: CheckResult | undefined, nextVersions: VersionInfo[]): void {
   const switched = next?.id !== song?.id;
   if (switched) {
+    if (song) left.set(song.id, song.version);
     ready = false;
     player.stop();
     player.setLoop(null);
