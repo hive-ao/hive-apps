@@ -110,7 +110,8 @@ AI는 소리를 못 들으므로 검사가 귀를 대신한다. 결과는 구간
 - 요청은 상대 경로만 쓴다. 하이브가 `/apps/composer/` 접두를 떼고 넘긴다.
 - 고른 곡·구간·트랙이 바뀔 때마다 `sendChatContext(글, [song_id=…, section_id=…, track_id=…])`를 부른다.
 - 세션이 곡을 고치면 SSE로 알려 화면이 새 판을 바로 보인다. 재생 중이면 다음 구간 경계에서 새 판으로 넘어간다.
+- 화면에서 고친 음표는 저장이 끝나기 전에 옛 판을 읽은 답이 와도 고른 채로 남는다. 고르기가 풀리면 고치기 단추를 잇달아 누를 수 없다.
 
 ## 8. 릴리스
 
-태그 `composer-v*`를 밀면 묶음 `composer-<os>-<arch>.zip`이 릴리스에 올라간다. node만으로 돌아 OS마다 내용이 같다. 화면이 있는 앱이라 첫 설치는 사람만 하고, 그 뒤 새 판은 `hivectl app update composer`로 받는다.
+태그 `composer-v*`를 밀면 묶음 `composer-<os>-<arch>.zip`이 릴리스에 올라간다. node만으로 돌아 OS마다 내용이 같다. 화면이 있는 앱이라 첫 설치는 사람만 한다. 새 판은 `hivectl app update composer`로 받고, `ONLY_PERSON_MAY`로 거절되면 다른 세션에 넘기지 않고 사람이 실행한다.
