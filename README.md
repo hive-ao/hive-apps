@@ -6,20 +6,24 @@
 |---|---|---|---|
 | `autocastify-video` | [apps/autocastify-video](apps/autocastify-video) | autocastify/autocastify-video | `video-v*` |
 | `web-crawler` | [apps/web-crawler](apps/web-crawler) | autocastify/autocastify-crawler | `web-crawler-v*` |
+| `composer` | [apps/composer](apps/composer) | 없음(여기가 본체다) | `composer-v*` |
 
 ## 설치
 
 ```bash
 hivectl app install --from github:hive-ao/hive-apps --app autocastify-video --tag-prefix video-v
 hivectl app install --from github:hive-ao/hive-apps --app web-crawler --tag-prefix web-crawler-v
+hivectl app install --from github:hive-ao/hive-apps --app composer --tag-prefix composer-v
 ```
 
 🔴 태그를 직접 적지(`@태그`) 않는다 — 접두가 저장되지 않아 `app update`가 다른 앱의 릴리스를 따라간다. 업데이트는 `hivectl app update <id>`.
 
-영상 편집기는 `ffmpeg`(`ffprobe` 포함), 웹수집기는 node와 Chrome이 있어야 한다. 영상 묶음은 darwin-arm64·linux-amd64뿐이다.
+영상 편집기는 `ffmpeg`(`ffprobe` 포함), 웹수집기는 node와 Chrome, 작곡은 node가 있어야 한다. 영상 묶음은 darwin-arm64·linux-amd64뿐이다.
 
 ## 새 버전 내기
 
 1. 본체 저장소에서 태그를 달아 릴리스한다.
 2. 그 앱의 `upstream.env`를 새 태그로 올리고 커밋한다(웹수집기는 `./fetch-upstream.sh && pnpm install`로 잠금 파일도).
 3. 여기서 `video-v<버전>`·`web-crawler-v<버전>` 태그를 단다.
+
+작곡은 본체와 `upstream.env`가 없어 `composer-v<버전>` 태그만 단다.

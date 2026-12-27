@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>작곡</title>
+  <link rel="icon" href="data:,">
+  <style>
+    :root { color-scheme: light dark; }
+    body { margin: 0; padding: 24px; font: 15px/1.6 system-ui, sans-serif; }
+    button { font: inherit; padding: 8px 20px; cursor: pointer; }
+    output { display: block; margin-top: 16px; }
+  </style>
+</head>
+<body>
+  <h1>작곡</h1>
+  <p>단추를 누르면 1초 동안 음이 난다. 소리가 들리는지 확인한다.</p>
+  <button type="button" id="test">소리 시험</button>
+  <output id="result" aria-live="polite"></output>
+  <script type="module" src="./main.js"></script>
+</body>
+</html>

@@ -1,0 +1,31 @@
+name: release-composer
+
+# composer-v* 태그를 밀면 빌드·시험 뒤 작곡 앱 묶음을 만들어 그 태그의 릴리스에 올린다.
+on:
+  push:
+    tags: ["composer-v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/composer
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci --no-audit --no-fund
+      - run: npm run typecheck
+      - run: npm test
+      - name: 릴리스에 올리기
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "$TAG" --notes "작곡 $TAG" --latest=false
+          gh release upload "$TAG" dist/release/*.zip dist/release/*.sha256 --clobber

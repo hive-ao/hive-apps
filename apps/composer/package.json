@@ -1,0 +1,23 @@
+{
+  "name": "hive-composer",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "pack": "node pack.mjs",
+    "test": "npm run pack && node --test \"test/*.test.mjs\""
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "@hive/app-sdk": "file:./vendor/hive-app-sdk"
+  },
+  "devDependencies": {
+    "@types/node": "22.19.19",
+    "esbuild": "0.25.12",
+    "playwright-core": "1.61.1",
+    "typescript": "5.8.3"
+  }
+}

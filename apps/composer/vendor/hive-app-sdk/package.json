@@ -1,0 +1,25 @@
+{
+  "name": "@hive/app-sdk",
+  "version": "0.1.0",
+  "description": "하이브 앱 SDK — 앱을 stdio MCP 서버로 열고 앱 API(notify)를 부르는 얇은 층",
+  "type": "module",
+  "main": "dist/src/index.js",
+  "types": "dist/src/index.d.ts",
+  "exports": {
+    ".": { "types": "./dist/src/index.d.ts", "default": "./dist/src/index.js" },
+    "./ui": { "types": "./dist/src/ui.d.ts", "default": "./dist/src/ui.js" }
+  },
+  "files": ["dist", "template"],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "build:examples": "rm -rf ../../examples/apps/timer/node_modules/@hive && npm --prefix ../../examples/apps/timer install --no-audit --no-fund && npm --prefix ../../examples/apps/timer run build",
+    "test": "npm run build && npm run build:examples && node --test dist/test/*.test.js"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "~5.8.3"
+  }
+}
