@@ -161,12 +161,12 @@ async function handle(app: App, port: () => number, req: IncomingMessage, res: S
   }
   // 일회용 수집 — 저장하지 않은 설정 본문으로 정식 수집을 한 번 돈다(상한 없음·결과 휘발).
   if (path === '/v1/crawls/oneoff' && method === 'POST') {
-    const body = (await readBody(req)) as { config?: unknown; args?: Record<string, unknown>; query?: string; maxPages?: number };
+    const body = (await readBody(req)) as { config?: unknown; args?: Record<string, unknown>; query?: string; maxPages?: number; notify?: boolean };
     if (body.config === undefined) throw new InputError('config가 필요하다');
-    return send(res, 202, { id: app.startOneOff({ config: body.config, ...(body.args === undefined ? {} : { args: body.args }), ...(body.query === undefined ? {} : { query: body.query }), ...(body.maxPages === undefined ? {} : { maxPages: body.maxPages }) }).id });
+    return send(res, 202, { id: app.startOneOff({ config: body.config, ...(body.args === undefined ? {} : { args: body.args }), ...(body.query === undefined ? {} : { query: body.query }), ...(body.maxPages === undefined ? {} : { maxPages: body.maxPages }), ...(body.notify === undefined ? {} : { notify: body.notify }) }).id });
   }
   if (path === '/v1/crawls/saved' && method === 'POST') {
-    const body = (await readBody(req)) as { configName?: string; args?: Record<string, unknown>; query?: string; save?: boolean };
+    const body = (await readBody(req)) as { configName?: string; args?: Record<string, unknown>; query?: string; save?: boolean; notify?: boolean };
     if (typeof body.configName !== 'string') throw new InputError('configName이 필요하다');
     return send(res, 202, { id: app.startSaved({ ...body, configName: body.configName }).id });
   }

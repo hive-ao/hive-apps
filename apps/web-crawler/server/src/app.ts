@@ -55,6 +55,11 @@ function parseMaxParallel(raw: string | undefined): number {
   return Number.isInteger(n) && n >= 1 ? n : DEFAULT_MAX_PARALLEL;
 }
 
+/** 호출 인자 `notify`는 boolean만 받는다 — HTTP 본문의 `"false"` 같은 값이 「알림」으로 읽히지 않게. */
+function assertNotify(notify: unknown): void {
+  if (notify !== undefined && typeof notify !== 'boolean') throw new InputError('notify는 true나 false여야 한다');
+}
+
 /** 설정이 안 적으면 쓰는 값 — 수집기는 둘 다 없어도 돈다. 설정이 짧아지도록 파싱 전에 채운다(`config_schema`도 필수로 적지 않는다). */
 export const CONFIG_DEFAULTS = { timeout: 30000, maxConcurrency: 1 } as const;
 
@@ -193,8 +198,10 @@ export class App {
   /**
    * 🔴 저장된 설정으로 수집한다(`crawl_saved`) — 설정 이름 + 주소 인자(`args`)·검색어(`query`, 주소 템플릿의 `${query}`)로 작업을 낸다. 작업 id를 바로 돌려준다.
    * 기본은 결과를 남기지 않는다(휘발). `save`를 켜거나 설정의 `saveResult`가 켜져 있으면 남기고 `resultRetentionDays`를 따른다.
+   * `notify: false`면 끝·실패를 알리지 않는다(부른 쪽이 결과를 기다릴 때). 안 주면 알린다.
    */
-  startSaved(input: { configName: string; args?: Record<string, unknown>; query?: string; save?: boolean; retentionDays?: number; maxPages?: number }): JobView {
+  startSaved(input: { configName: string; args?: Record<string, unknown>; query?: string; save?: boolean; retentionDays?: number; maxPages?: number; notify?: boolean }): JobView {
+    assertNotify(input.notify);
     const stored = this.store.getConfig(input.configName);
     if (stored === undefined) throw new InputError(`저장된 설정이 없다: ${input.configName}`, 'not_found');
     const args = { ...input.args, ...(input.query === undefined ? {} : { query: input.query }) };
@@ -206,6 +213,7 @@ export class App {
         ...(input.save === undefined ? {} : { save: input.save }),
         ...(input.retentionDays === undefined ? {} : { retentionDays: input.retentionDays }),
         ...(input.maxPages === undefined ? {} : { maxPages: input.maxPages }),
+        ...(input.notify === undefined ? {} : { notify: input.notify }),
       }),
     );
   }
@@ -214,7 +222,8 @@ export class App {
    * 🔴 일회용 수집 — 저장하지 않은 설정 본문(`config`)으로 정식 수집을 한 번 돈다. 작업 경로·상한·결과 휘발은 {@link startSaved}와 같고 설정 저장소에는 아무것도 남기지 않는다.
    * 상한이 걸리는 시험 수집({@link tryCrawl})과 다르다. 본문 검증은 시험·저장과 같다. 설정의 `saveResult`가 켜져 있어도 남기지 않는다(남기려면 저장해 `collect_save`).
    */
-  startOneOff(input: { config: unknown; args?: Record<string, unknown>; query?: string; maxPages?: number }): JobView {
+  startOneOff(input: { config: unknown; args?: Record<string, unknown>; query?: string; maxPages?: number; notify?: boolean }): JobView {
+    assertNotify(input.notify);
     const args = { ...input.args, ...(input.query === undefined ? {} : { query: input.query }) };
     return toView(
       this.runner.submit({
@@ -222,6 +231,7 @@ export class App {
         args,
         save: false,
         ...(input.maxPages === undefined ? {} : { maxPages: input.maxPages }),
+        ...(input.notify === undefined ? {} : { notify: input.notify }),
       }),
     );
   }

@@ -125,7 +125,8 @@ node server/dist/main.js mcp --with-http  # stdio MCP + HTTP (하이브 앱이 �
 | `PUT /v1/configs/:name` · `GET /v1/configs[/:name]` | 설정 저장·조회 |
 | `GET /v1/configs/find?url=&host=&word=` | 설정 찾기 |
 | `POST /v1/crawls/try` `{config, args?}` | 저장 전 시험 수집(바로 결과) |
-| `POST /v1/crawls/saved` `{configName, args?, query?, save?}` → `202 {id}` | 저장된 설정으로 수집 |
+| `POST /v1/crawls/saved` `{configName, args?, query?, save?, notify?}` → `202 {id}` | 저장된 설정으로 수집 |
+| `POST /v1/crawls/oneoff` `{config, args?, query?, maxPages?, notify?}` → `202 {id}` | 저장하지 않는 설정 본문으로 한 번 수집 |
 | `GET /v1/crawls` · `GET /v1/crawls/:id` | 작업 목록·상태(+작은 결과) |
 | `GET /v1/crawls/:id/result` | 전체 결과(휘발·보존 기간이 지났으면 `410`) |
 
@@ -142,7 +143,7 @@ node server/dist/main.js mcp --with-http  # stdio MCP + HTTP (하이브 앱이 �
 | `save_config {config, config_id?}` | **쓰기** | 설정 저장 → `{config_id, version}`(덮어쓸 때마다 버전이 오른다). 삭제 동작은 없다 |
 | `find_config {url?\|host?\|terms?[]}` | 읽기 | `{matches:[{config_id,name,hosts,url_template,args,human_browser,last_ok_at}]}`, 없으면 `[]` |
 | `try_collect {config, args?}` | 읽기 | 저장 전 시험 수집(저장 없음·상한). 수집 작업과 같은 판정 — 0행·칸 전부 빔·값 꼴·`quality`를 어기면 `{ok:false,cause:"structure_changed"}`. 결과는 `rows_total` + 앞 5행(칸당 120자) + `suggestedValueShapes` |
-| `collect {config_id \| config, args?, max_pages?}` | 읽기 | 휘발 수집 — 작업 id만 바로 돌려준다. 결과는 메모리에 **1시간**. 🔴 **일회용**: `config_id` 대신 설정 본문 `config`를 넘기면 저장하지 않고 한 번 정식 수집한다(상한 없음·HTTP `POST /v1/crawls/oneoff`). 둘 다/둘 다 없음은 입력 오류 |
+| `collect {config_id \| config, args?, max_pages?, notify?}` | 읽기 | 휘발 수집 — 작업 id만 바로 돌려준다. 결과는 메모리에 **1시간**. 🔴 **일회용**: `config_id` 대신 설정 본문 `config`를 넘기면 저장하지 않고 한 번 정식 수집한다(상한 없음·HTTP `POST /v1/crawls/oneoff`). 둘 다/둘 다 없음은 입력 오류. `notify: false`면 끝·실패 알림을 보내지 않는다(결과를 기다리는 호출용, 기본 알림) |
 | `collect_save {config_id, args?, max_pages?, retention_days}` | **쓰기** | 결과·받은 파일을 남기는 수집(`retention_days` N일, 0=영구) |
 | `job_status {job_id}` | 읽기 | 상태와 실패 까닭 |
 | `job_result {job_id}` | 읽기 | `{rows_total, pages, columns, head(5행·칸당 120자), rows_file, files_dir, files, quality, expires_at, saved}` + 기존 `summary` |

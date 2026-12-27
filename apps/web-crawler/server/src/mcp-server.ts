@@ -250,11 +250,12 @@ export function createCrawlerMcpServer(app: App): McpServer {
       annotations: { readOnlyHint: true, openWorldHint: true },
       title: '수집(휘발) — 저장된 설정 또는 일회용 설정 본문',
       description:
-        '저장된 설정(config_id) 또는 일회용 설정 본문(config) 중 하나만 주고 수집한다. 🔴 config 본문은 설정을 저장하지 않고 한 번 정식 수집한다(접속하는 곳의 선택자·매크로를 설정에 남기지 않고 쓸 때) — 시험(try_collect)과 달리 상한이 없고 작업 id·job_status·job_result·result_page를 그대로 쓴다. 둘 다/둘 다 없음은 입력 오류. 🔴 결과를 남기지 않는다 — 메모리에 1시간만 두고 받은 파일은 수집이 끝나면 지운다(남기려면 collect_save). 60초를 넘길 수 있어 작업 id만 바로 돌려준다 — 끝·실패는 알림으로 오고 job_status·job_result로 읽는다. 실제로 외부 사이트에 접속한다.',
+        '저장된 설정(config_id) 또는 일회용 설정 본문(config) 중 하나만 주고 수집한다. 🔴 config 본문은 설정을 저장하지 않고 한 번 정식 수집한다(접속하는 곳의 선택자·매크로를 설정에 남기지 않고 쓸 때) — 시험(try_collect)과 달리 상한이 없고 작업 id·job_status·job_result·result_page를 그대로 쓴다. 둘 다/둘 다 없음은 입력 오류. 🔴 결과를 남기지 않는다 — 메모리에 1시간만 두고 받은 파일은 수집이 끝나면 지운다(남기려면 collect_save). 60초를 넘길 수 있어 작업 id만 바로 돌려준다 — 끝·실패는 알림으로 오고 job_status·job_result로 읽는다. job_status를 물으며 결과를 직접 기다리는 수집은 notify:false로 사람에게 알림이 가지 않게 한다(오래 걸려 끝을 알림으로 알아야 하면 주지 않는다). 실제로 외부 사이트에 접속한다.',
       inputSchema: {
         ...startSchema,
         config_id: z.string().optional().describe('저장된 설정 이름 — config와 둘 중 하나'),
         config: z.record(z.string(), z.unknown()).optional().describe('일회용 설정 본문(저장하지 않는다) — config_id와 둘 중 하나, 꼴은 config_schema'),
+        notify: z.boolean().optional().describe('false면 끝·실패 알림을 보내지 않는다 — 부른 쪽이 결과를 기다릴 때. 기본 true'),
       },
     },
     async (input) =>
@@ -267,6 +268,7 @@ export function createCrawlerMcpServer(app: App): McpServer {
             config: input.config,
             ...(input.args === undefined ? {} : { args: input.args }),
             ...(input.max_pages === undefined ? {} : { maxPages: input.max_pages }),
+            ...(input.notify === undefined ? {} : { notify: input.notify }),
           });
           return { job_id: job.id, state: job.state, saved: job.persisted, one_off: true };
         }
@@ -275,6 +277,7 @@ export function createCrawlerMcpServer(app: App): McpServer {
           save: false,
           ...(input.args === undefined ? {} : { args: input.args }),
           ...(input.max_pages === undefined ? {} : { maxPages: input.max_pages }),
+          ...(input.notify === undefined ? {} : { notify: input.notify }),
         });
         return { job_id: job.id, state: job.state, saved: job.persisted };
       }),

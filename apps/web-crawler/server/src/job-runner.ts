@@ -162,7 +162,7 @@ function clip(value: unknown): unknown {
 }
 
 /**
- * 수집을 **언제나 작업으로** 돈다 — 60초를 넘길 수 있어 호출자는 작업 id만 받고, 끝·실패는 알림(`notify`)으로 알린다.
+ * 수집을 **언제나 작업으로** 돈다 — 60초를 넘길 수 있어 호출자는 작업 id만 받고, 끝·실패는 알림(`notify`)으로 알린다(제출할 때 `notify: false`면 알리지 않는다).
  * 🔴 **프로필 단위로 돈다** — 같은 이름의 로그인 프로필(`browserOptions.userDataDir`)을 쓰는 작업은 차례로, 프로필 이름이 다르거나 없는(임시 프로필) 작업은 겹쳐 돈다.
  * 겹쳐 도는 수는 `maxParallel`(기본 {@link DEFAULT_MAX_PARALLEL})까지다.
  *
@@ -189,7 +189,7 @@ export class JobRunner {
   }
 
   /** 작업을 등록하고 id를 바로 돌려준다. 수집은 뒤에서 돈다. */
-  submit(input: { config: WebCrawlerConfig; args?: Record<string, unknown>; configName?: string; save?: boolean; retentionDays?: number; maxPages?: number }): JobRecord {
+  submit(input: { config: WebCrawlerConfig; args?: Record<string, unknown>; configName?: string; save?: boolean; retentionDays?: number; maxPages?: number; notify?: boolean }): JobRecord {
     const config: WebCrawlerConfig = {
       ...input.config,
       args: { ...input.config.args, ...input.args },
@@ -208,7 +208,7 @@ export class JobRunner {
     const profile = profileName(config);
     // 같은 프로필의 앞 작업이 끝나길 먼저 기다리고, 그다음 동시 실행 자리를 얻는다 — 기다리는 작업이 자리를 쥐지 않게.
     const previous = profile === null ? Promise.resolve() : (this.chains.get(profile) ?? Promise.resolve());
-    const task: Promise<void> = previous.then(() => this.semaphore.run(() => this.run(job.id, config, persist))).catch(() => undefined);
+    const task: Promise<void> = previous.then(() => this.semaphore.run(() => this.run(job.id, config, persist, input.notify ?? true))).catch(() => undefined);
     if (profile !== null) {
       this.chains.set(profile, task);
       void task.then(() => this.chains.get(profile) === task && this.chains.delete(profile));
@@ -270,7 +270,7 @@ export class JobRunner {
     return expired.length;
   }
 
-  private async run(id: string, config: WebCrawlerConfig, persist: boolean): Promise<void> {
+  private async run(id: string, config: WebCrawlerConfig, persist: boolean, notify: boolean): Promise<void> {
     const { store, dataDir } = this.options;
     if (this.cancelled.has(id)) return;
     // 휘발이면 임시 폴더에 받고 끝에 지운다. 저장이면 데이터 폴더 아래 보존 기간 동안 둔다.
@@ -290,10 +290,10 @@ export class JobRunner {
       this.judge(config, results);
       const files = await this.download(config, results, filesDir, capturing?.cookies ?? []);
       if (this.cancelled.has(id)) return;
-      await this.complete(id, config, persist, results, files);
+      await this.complete(id, config, persist, results, files, notify);
     } catch (error) {
       if (this.cancelled.has(id)) return;
-      await this.fail(id, config, error, observations);
+      await this.fail(id, config, error, observations, notify);
       rmSync(filesDir, { recursive: true, force: true });
     } finally {
       if (!persist) rmSync(filesDir, { recursive: true, force: true });
@@ -316,8 +316,8 @@ export class JobRunner {
     if (problems.length > 0) throw new ShapeMismatchError(problems);
   }
 
-  /** 끝난 수집의 결과를 만들어 남기거나(저장) 메모리에 두고(휘발) 알린다. */
-  private async complete(id: string, config: WebCrawlerConfig, persist: boolean, results: CollectionResult[], files: DownloadedFile[]): Promise<void> {
+  /** 끝난 수집의 결과를 만들어 남기거나(저장) 메모리에 두고(휘발), `notify`면 알린다. */
+  private async complete(id: string, config: WebCrawlerConfig, persist: boolean, results: CollectionResult[], files: DownloadedFile[], notify = true): Promise<void> {
     const { store, dataDir } = this.options;
     const full = this.toFull(id, config, results, files);
     const summary = this.summarize(full, persist, config);
@@ -333,16 +333,16 @@ export class JobRunner {
       this.volatile.set(id, { full, summary, until: Date.now() + VOLATILE_TTL_MS });
       store.finishJob(id, {});
     }
-    await this.options.notify({ title: `수집 끝: ${config.title}`, body: `${summary.totalRowCount}행 — 작업 ${id}`, level: 'info' });
+    if (notify) await this.options.notify({ title: `수집 끝: ${config.title}`, body: `${summary.totalRowCount}행 — 작업 ${id}`, level: 'info' });
   }
 
-  /** 실패를 까닭과 함께 남기고 알린다. */
-  private async fail(id: string, config: WebCrawlerConfig, error: unknown, observations: readonly NavigationObservation[] = []): Promise<void> {
+  /** 실패를 까닭과 함께 남기고, `notify`면 알린다. */
+  private async fail(id: string, config: WebCrawlerConfig, error: unknown, observations: readonly NavigationObservation[] = [], notify = true): Promise<void> {
     const message = error instanceof Error ? error.message : String(error);
     const kind: FailureKind = classifyFailure(error, observations);
     this.log(`수집 실패 ${id} [${kind}]: ${message}`);
     this.options.store.finishJob(id, { error: message, failureKind: kind });
-    await this.options.notify({ title: `수집 실패(${kind}): ${config.title}`, body: `${message} — 작업 ${id}`, level: 'error' });
+    if (notify) await this.options.notify({ title: `수집 실패(${kind}): ${config.title}`, body: `${message} — 작업 ${id}`, level: 'error' });
   }
 
   /** 사람 브라우저 길에서 스크립트를 내줄 때 작업을 하나 열어 둔다(대기). 제출({@link ingest})이 오면 그 작업이 끝난다. */
