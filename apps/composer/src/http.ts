@@ -1,6 +1,7 @@
 /**
  * 화면 서버 — 127.0.0.1에서만 듣는다. 정해 둔 화면 파일과 곡 API(`/ui/…`)만 낸다.
  *
+ * - GET  /samples/<악기 음원>.mp3
  * - GET  /ui/songs · POST /ui/songs
  * - GET  /ui/songs/:id[?version&section_id&track_id] · DELETE /ui/songs/:id
  * - POST /ui/songs/:id/update · /ui/songs/:id/revert · /ui/songs/:id/sections/:section_id
@@ -20,6 +21,9 @@ const FILES: Record<string, { name: string; type: string }> = {
   "/": { name: "index.html", type: "text/html; charset=utf-8" },
   "/main.js": { name: "main.js", type: "text/javascript; charset=utf-8" },
 };
+
+/** 음원 파일 이름 — 폴더를 벗어나는 글자는 받지 않는다. */
+const SAMPLE = /^\/samples\/([a-z]+-\d+-\d+\.mp3)$/;
 
 const MAX_BODY = 5 * 1024 * 1024;
 const PING_MS = 25_000;
@@ -88,6 +92,13 @@ export function startScreen({ port, origin, uiDir, store, actions }: ScreenOptio
     const method = req.method === "HEAD" ? "GET" : req.method;
     const file = FILES[url.pathname];
     if (file && method === "GET") return reply(200, file.type, await readFile(join(uiDir, file.name)));
+
+    const sample = SAMPLE.exec(url.pathname)?.[1];
+    if (sample && method === "GET") {
+      const body = await readFile(join(uiDir, "samples", sample)).catch(() => undefined);
+      if (!body) throw new HttpError(404, "없는 음원이다");
+      return reply(200, "audio/mpeg", body, { "Cache-Control": "max-age=3600" });
+    }
 
     if (url.pathname === "/ui/events" && method === "GET") {
       res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-store" });

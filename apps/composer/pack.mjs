@@ -10,7 +10,7 @@
  * @since 2026-12-28
  */
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
@@ -61,6 +61,7 @@ await build({
   logLevel: 'warning',
 });
 copyFileSync(join(root, 'src', 'ui', 'index.html'), join(stageDir, 'ui', 'index.html'));
+cpSync(join(root, 'samples'), join(stageDir, 'ui', 'samples'), { recursive: true });
 writeFileSync(join(stageDir, 'hive-app.json'), `${JSON.stringify({ ...manifest, version }, null, 2)}\n`);
 
 const zipper = join(root, '..', '..', 'scripts', 'zip-bundle.py');
