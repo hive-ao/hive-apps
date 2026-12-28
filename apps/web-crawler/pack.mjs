@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * 하이브 「앱 묶음」을 만든다 — 서버를 node만으로 도는 한 파일로 번들하고 hive-app.json과 함께
+ * 하이브 「앱 묶음」을 만든다 — 콘솔(`server.mjs`)과 코어(`core.mjs`)를 node만으로 도는 파일로 번들하고 hive-app.json과 함께
  * `dist/release/web-crawler-<os>-<arch>.zip`(+ `.sha256`)로 묶는다. 맥·리눅스·윈도우 어디서나 돈다.
  *
  * 사용법: node pack.mjs [--version 1.2.3] [--skip-build]
@@ -21,7 +21,11 @@ import { build } from 'esbuild';
 const root = dirname(fileURLToPath(import.meta.url));
 const outDir = join(root, 'dist', 'release');
 const stageDir = join(root, 'dist', 'hive-app');
-const BUNDLE = 'server.mjs';
+/** 묶음에 담는 진입점 — 콘솔과 코어. */
+const BUNDLES = [
+  { name: 'server.mjs', entry: 'server/dist/main.js' },
+  { name: 'core.mjs', entry: 'server/dist/core/main.js' },
+];
 const OSES = ['darwin', 'linux', 'windows'];
 const ARCHES = ['arm64', 'amd64'];
 
@@ -117,22 +121,26 @@ async function main() {
   mkdirSync(stageDir, { recursive: true });
   mkdirSync(outDir, { recursive: true });
 
-  await build({
-    entryPoints: [join(root, 'server/dist/main.js')],
-    outfile: join(stageDir, BUNDLE),
-    bundle: true,
-    platform: 'node',
-    format: 'esm',
-    target: 'node22',
-    // 번들 안 CJS 의존성이 require를 쓴다.
-    banner: { js: "import{createRequire as __hiveCreateRequire}from'node:module';const require=__hiveCreateRequire(import.meta.url);" },
-    logLevel: 'error',
-  });
+  for (const bundle of BUNDLES) {
+    await build({
+      entryPoints: [join(root, bundle.entry)],
+      outfile: join(stageDir, bundle.name),
+      bundle: true,
+      platform: 'node',
+      format: 'esm',
+      target: 'node22',
+      // 콘솔과 코어가 서로의 판을 맞춰 본다.
+      define: { __CRAWLER_VERSION__: JSON.stringify(version) },
+      // 번들 안 CJS 의존성이 require를 쓴다.
+      banner: { js: "import{createRequire as __hiveCreateRequire}from'node:module';const require=__hiveCreateRequire(import.meta.url);" },
+      logLevel: 'error',
+    });
+  }
 
   const bundled = { ...manifest, version };
   const files = [
     { name: 'hive-app.json', data: Buffer.from(`${JSON.stringify(bundled, null, 2)}\n`) },
-    { name: BUNDLE, data: readFileSync(join(stageDir, BUNDLE)) },
+    ...BUNDLES.map(({ name }) => ({ name, data: readFileSync(join(stageDir, name)) })),
   ];
   writeFileSync(join(stageDir, 'hive-app.json'), files[0].data);
 

@@ -48,7 +48,7 @@ node server/dist/main.js mcp --with-http  # stdio MCP + HTTP (하이브 앱이 �
 | `AUTOCAST_EXTRACT_CORPUS_DIR`·`AUTOCAST_OUTBOUND_PAUSES_FILE`·`AUTOCAST_OUTBOUND_HOSTS_FILE` | 추출 계획 폴더·외부 접속 관문 파일 둘. **서버는 값이 없으면 데이터 폴더 아래(`extract-corpus/`·`outbound/pauses.json`·`outbound/hosts.json`)로 채운다.** 값을 주면 그것이 이긴다(autocastify가 관문 파일을 따로 준다) | 데이터 폴더 아래 |
 | `CRAWLER_MAX_PARALLEL` | 겹쳐 도는 수집 수 상한(같은 프로필 이름은 상관없이 차례) | `3` |
 | `CRAWLER_PROFILE_IDLE_MINUTES` | 로그인 프로필 세션이 안 쓰이면 스스로 닫는 시간(분) | `10` |
-| `CRAWLER_SECRET_<이름>` | `profile_act`의 `{key}`·매크로가 푸는 비밀 값(접두어 필수) | 없음 |
+| `CRAWLER_SECRET_<이름>` | `profile_act`의 `{key}`·매크로가 푸는 비밀 값(접두어 필수). 콘솔만 갖고, 코어에는 쓰는 순간에 건넨다(`HIVE_*`도 코어에 넘기지 않는다) | 없음 |
 | `CRAWLER_PORT` | HTTP 포트 | `HIVE_APP_PORT`, 없으면 `4810` |
 | `HIVE_APP_ORIGIN` | 앱 화면을 여는 하이브 로컬 주소. `HIVE_APP_PORT`가 있을 때만 `GET /` 화면(설정 목록·시험 수집)이 뜨고, 이 Origin 밖의 브라우저 요청은 거절한다. 화면은 읽기·시험 수집만 한다(편집은 웹 렌즈) | 없음 |
 | `HIVE_APP_API`·`HIVE_APP_TOKEN` | 있으면 수집 끝·실패를 `POST {HIVE_APP_API}/v1/notify`로 알린다(Bearer). 하이브 밖에서는 알림을 생략한다 | 없음 |
@@ -70,6 +70,12 @@ node server/dist/main.js mcp --with-http  # stdio MCP + HTTP (하이브 앱이 �
 
 - 같은 프로필 이름의 수집은 **언제나 차례로** 돈다(Chrome 둘이 한 프로필 폴더를 못 쓴다). 프로필 이름이 다르거나 **이름이 없는(임시 프로필) 수집은 겹쳐** 돈다 — 이름이 없으면 빈 임시 프로필로 뜨므로 로그인은 남지 않는다. 로그인을 지킬 설정은 프로필 이름을 준다.
 - 겹쳐 도는 수의 상한은 `CRAWLER_MAX_PARALLEL`이다. **기본 3** — Chrome 하나가 메모리 300~500MB를 쓰므로 일반 PC에서 부담 없는 값이다(근거: 추정, 기기에 맞게 조정).
+
+### 프로세스 둘 — 콘솔과 코어
+
+- 서버(콘솔, `server.mjs`)는 화면·설정·기록·결과·알림·키를 맡고, 페이지를 열고 뽑고 내려받는 일과 로그인 프로필 세션은 **코어 프로세스**(`core.mjs`)가 한다. 코어는 할 일이 있을 때만 뜨고, 도는 수집과 열린 프로필 세션이 없어지면 끝난다.
+- 설정에 `worker`가 있는 수집(그 PC의 Chrome 빌리기)은 콘솔 프로세스 안에서 돈다.
+- 작업을 취소하면 그 수집의 Chrome을 바로 닫는다. 코어가 죽으면 맡긴 작업은 까닭과 함께 실패하고 열린 프로필 세션은 닫히며, 다음 수집은 새 코어로 돈다.
 
 ### 까닭 있는 실패 · 값 꼴 검사
 

@@ -19,6 +19,15 @@ const READ_ELEMENTS_MAX = 30;
 
 const PROFILE_NAME = /^[\w][\w.-]{0,63}$/;
 
+/** 프로필 이름이 아니면(경로 문자 등) {@link InputError}를 던진다. */
+export function assertProfileName(profile: string): void {
+  if (!PROFILE_NAME.test(profile)) throw new InputError('프로필은 이름으로만 준다(영문·숫자·_.-, 1~64자, 경로 문자 불가)', 'invalid_config', '데이터 폴더 아래 profiles/<이름>으로 풀린다');
+}
+
+export const profileBusy = (profile: string): InputError => new InputError(`프로필 ${profile}을(를) 수집이나 다른 세션이 쓰는 중이다`, 'app_busy', '그 수집이 끝나거나 profile_close 한 뒤 다시 연다');
+
+export const noProfileSession = (id: string): InputError => new InputError(`열린 프로필 세션이 없다: ${id}`, 'not_found', '오래 안 쓰면 스스로 닫힌다 — profile_open으로 다시 연다');
+
 /** `profile_act`의 입력이다. 비밀 값은 값이 아니라 `{key}`(비밀 이름)로 받는다. */
 export type ProfileAct =
   | { act: 'click'; selector?: string; text?: string }
@@ -50,6 +59,8 @@ export interface ProfileSessionsOptions {
   /** 안 쓰면 스스로 닫는 시간(밀리초). */
   idleMs?: number;
   log?: (message: string) => void;
+  /** 세션이 닫힌 뒤에 부른다(안 쓰여 스스로 닫은 것 포함). */
+  onClosed?: (sessionId: string) => void;
 }
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -87,10 +98,10 @@ export class ProfileSessions {
 
   async open(input: { profile: string; url?: string; headed?: boolean }): Promise<{ profile_session_id: string; profile: string; url: string; title: string; idle_close_minutes: number }> {
     const profile = input.profile;
-    if (!PROFILE_NAME.test(profile)) throw new InputError('프로필은 이름으로만 준다(영문·숫자·_.-, 1~64자, 경로 문자 불가)', 'invalid_config', '데이터 폴더 아래 profiles/<이름>으로 풀린다');
+    assertProfileName(profile);
     if (input.url !== undefined) await this.assertUrl(input.url);
     const release = this.options.acquireProfile(profile);
-    if (release === undefined) throw new InputError(`프로필 ${profile}을(를) 수집이나 다른 세션이 쓰는 중이다`, 'app_busy', '그 수집이 끝나거나 profile_close 한 뒤 다시 연다');
+    if (release === undefined) throw profileBusy(profile);
     let browser: CrawlerBrowser | undefined;
     try {
       const userDataDir = resolveProfileDir(this.options.dataDir, profile);
@@ -223,7 +234,7 @@ export class ProfileSessions {
 
   private get(id: string): Session {
     const session = this.sessions.get(id);
-    if (session === undefined) throw new InputError(`열린 프로필 세션이 없다: ${id}`, 'not_found', '오래 안 쓰면 스스로 닫힌다 — profile_open으로 다시 연다');
+    if (session === undefined) throw noProfileSession(id);
     return session;
   }
 
@@ -243,6 +254,7 @@ export class ProfileSessions {
       await session.browser.close();
     } finally {
       session.release();
+      this.options.onClosed?.(session.id);
     }
   }
 

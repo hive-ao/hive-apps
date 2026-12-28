@@ -62,7 +62,7 @@ function fileNameFor(url: URL): string {
 }
 
 /** 파일 하나를 받아 `dir` 아래에 쓴다. 상한을 넘기면 실패. */
-async function downloadOne(sourceUrl: string, dir: string, cookies: ProfileCookie[], maxBytes: number): Promise<DownloadedFile> {
+async function downloadOne(sourceUrl: string, dir: string, cookies: ProfileCookie[], maxBytes: number, signal?: AbortSignal): Promise<DownloadedFile> {
   const failed = (error: string): DownloadedFile => ({ sourceUrl, localPath: '', bytes: 0, sha256: '', error });
   let url: URL;
   try {
@@ -72,7 +72,7 @@ async function downloadOne(sourceUrl: string, dir: string, cookies: ProfileCooki
   }
   const cookie = cookies.filter((c) => cookieMatches(c, url)).map((c) => `${c.name}=${c.value}`).join('; ');
   try {
-    const response = await outboundFetch(url, { headers: { ...(cookie ? { cookie } : {}), referer: url.origin } });
+    const response = await outboundFetch(url, { headers: { ...(cookie ? { cookie } : {}), referer: url.origin }, ...(signal === undefined ? {} : { signal }) });
     if (!response.ok || response.body === null) return failed(`HTTP ${response.status}`);
     const declared = Number(response.headers.get('content-length') ?? 0);
     if (declared > maxBytes) return failed(`상한(${maxBytes}바이트)을 넘는다`);
@@ -109,6 +109,8 @@ export async function downloadFiles(input: {
   dir: string;
   cookies: ProfileCookie[];
   maxBytes?: number;
+  /** 취소하면 남은 파일을 받지 않고 던진다. */
+  signal?: AbortSignal;
 }): Promise<DownloadedFile[]> {
   const keys = downloadKeys(input.config);
   if (keys.size === 0) return [];
@@ -130,7 +132,8 @@ export async function downloadFiles(input: {
         cell.dataValue = absolute;
         let file = done.get(absolute);
         if (file === undefined) {
-          file = { ...(await downloadOne(absolute, input.dir, input.cookies, maxBytes)), column: cell.dataKey };
+          input.signal?.throwIfAborted();
+          file = { ...(await downloadOne(absolute, input.dir, input.cookies, maxBytes, input.signal)), column: cell.dataKey };
           done.set(absolute, file);
         }
         extra.push({ contentType: 'TEXT', dataName: `${cell.dataName} 로컬 경로`, dataType: 'STRING', dataKey: `${cell.dataKey}_localPath`, dataValue: file.localPath });

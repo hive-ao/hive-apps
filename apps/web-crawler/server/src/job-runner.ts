@@ -3,30 +3,27 @@
  * @since 2026-12-08
  */
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { basename, join } from 'node:path';
 import {
-  applyArgsToUrl,
   DefaultWebCrawlerResultTransformer,
-  executeWebCrawler,
-  isSafeCrawlUrl,
   payloadToCollections,
-  PuppeteerBrowserLauncher,
-  type BrowserLauncher,
-  type BrowserOptions,
   type CollectionResult,
   type ExtractionSpec,
   type FormStateField,
-  type LoginKeyProvider,
   type NavigationObservation,
   type WebCrawlerConfig,
 } from '@autocast/web-crawler';
+import { RESULT_FILE } from './core/protocol.js';
+import { CoreFailure, type CoreClient } from './core-transport.js';
 import { DATA_LAYOUT, resolveProfileDir } from './data-dir.js';
 import { classifyFailure, judgeResults, ShapeMismatchError, type FailureKind } from './failure.js';
-import { downloadFiles, downloadKeys, type DownloadedFile, type ProfileCookie } from './file-download.js';
-import { HiveChromeLauncher, type HiveChromeTransport } from './hive-chrome.js';
+import { downloadKeys, type DownloadedFile } from './file-download.js';
 import type { Notifier } from './notify.js';
 import type { JobRecord, Store } from './store.js';
+
+export type { CrawlExecutor } from './core/engine.js';
+export { CookieCapturingLauncher } from './core/launchers.js';
 
 /** 요약에 싣는 앞 행 수. 결과 전체는 파일에 있다. */
 export const SUMMARY_HEAD_ROWS = 5;
@@ -84,44 +81,12 @@ export interface FullResult {
   files: DownloadedFile[];
 }
 
-/** 수집을 돌리는 함수다. `launcher`를 주면 그것으로 브라우저를 띄운다(파일 받기가 닫기 전에 쿠키를 읽으려고 감싼 것). */
-export type CrawlExecutor = (options: { config: WebCrawlerConfig; browserOptions: BrowserOptions; launcher?: BrowserLauncher; loginKeys?: LoginKeyProvider; onNavigation?: (observation: NavigationObservation) => void }) => Promise<CollectionResult[]>;
-
-/**
- * 브라우저를 닫기 직전에 그 브라우저가 쥔 쿠키를 모아 두는 launcher다.
- * 🔴 프로필 폴더에서 다시 읽지 않는 이유: 세션 쿠키(만료 없음)는 브라우저를 닫으면 프로필에 남지 않아, 수집 중 받은 로그인으로는 파일을 못 받는다.
- */
-export class CookieCapturingLauncher implements BrowserLauncher {
-  readonly cookies: ProfileCookie[] = [];
-
-  constructor(private readonly inner: BrowserLauncher = new PuppeteerBrowserLauncher()) {}
-
-  async launch(options?: BrowserOptions): ReturnType<BrowserLauncher['launch']> {
-    const browser = await this.inner.launch(options);
-    return {
-      newPage: () => browser.newPage(),
-      close: async () => {
-        try {
-          this.cookies.push(...((await browser.cookies?.()) ?? []));
-        } finally {
-          await browser.close();
-        }
-      },
-      ...(browser.cookies === undefined ? {} : { cookies: () => browser.cookies!() }),
-    };
-  }
-}
-
 export interface JobRunnerOptions {
   store: Store;
   dataDir: string;
   notify: Notifier;
-  /** 로그인 화면을 알아챘을 때 키를 내주는 쪽(하이브 키 관리). 없으면 로그인을 풀지 않는다. */
-  loginKeys?: LoginKeyProvider;
-  /** 수집 설정의 `worker`가 있을 때 그 PC의 Chrome을 빌리는 쪽(하이브 앱 API). 없으면 `worker`가 있는 수집은 실패한다. */
-  chrome?: HiveChromeTransport;
-  /** 시험에서 바꿔 끼운다. 기본은 `executeWebCrawler`. */
-  execute?: CrawlExecutor;
+  /** 이 설정의 수집을 맡길 코어. */
+  coreFor: (config: WebCrawlerConfig) => CoreClient;
   /** 동시에 도는 수집 수 상한. 기본 {@link DEFAULT_MAX_PARALLEL}. */
   maxParallel?: number;
   log?: (message: string) => void;
@@ -158,6 +123,13 @@ function profileName(config: WebCrawlerConfig): string | null {
   return requested ? resolveProfileDir('', requested) : null;
 }
 
+/** 파일 받기가 행에 덧붙인 칸을 뺀 결과다 — 성공 판정은 페이지에서 뽑은 것만 본다(파일을 못 받아도 수집은 성공이다). */
+function withoutDownloadCells(config: WebCrawlerConfig, results: CollectionResult[]): CollectionResult[] {
+  const added = new Set([...downloadKeys(config)].flatMap((key) => [`${key}_localPath`, `${key}_downloadError`]));
+  if (added.size === 0) return results;
+  return results.map((c) => ({ ...c, extractions: c.extractions.map((row) => row.filter((cell) => !added.has(cell.dataKey))) }));
+}
+
 function clip(value: unknown): unknown {
   return typeof value === 'string' && value.length > SUMMARY_VALUE_MAX ? `${value.slice(0, SUMMARY_VALUE_MAX)}…` : value;
 }
@@ -175,15 +147,14 @@ export class JobRunner {
   private readonly chains = new Map<string, Promise<void>>();
   private readonly pending = new Set<Promise<void>>();
   private readonly semaphore: Semaphore;
-  private readonly execute: CrawlExecutor;
   private readonly log: (message: string) => void;
   private readonly cancelled = new Set<string>();
+  /** 코어에서 도는 작업 → 그 코어. */
+  private readonly inCore = new Map<string, CoreClient>();
   private readonly volatile = new Map<string, { full: FullResult; summary: JobSummary; until: number }>();
 
   constructor(private readonly options: JobRunnerOptions) {
     this.semaphore = new Semaphore(Math.max(1, options.maxParallel ?? DEFAULT_MAX_PARALLEL));
-    // 🔴 설정은 AI 세션이 쓰므로 요청마다 주소를 본다(리다이렉트·하위 요청 포함) — 공개 주소는 그대로 지나고 사설·로컬은 `AUTOCAST_CRAWLER_ALLOW_PRIVATE_NETWORK`가 있어야 열린다.
-    this.execute = options.execute ?? ((o) => executeWebCrawler({ ...o, requestGuard: (url) => isSafeCrawlUrl(url) }));
     this.log = options.log ?? ((m) => console.error(m));
     // 지난 실행이 비정상으로 끝나 남긴 임시 파일을 치운다.
     rmSync(join(options.dataDir, DATA_LAYOUT.tmp), { recursive: true, force: true });
@@ -220,12 +191,13 @@ export class JobRunner {
   }
 
   /**
-   * 아직 끝나지 않은 작업을 취소한다 — 기다리는 작업은 돌지 않고, 도는 작업은 결과를 버린다(브라우저는 그 수집이 끝나야 닫힌다).
+   * 아직 끝나지 않은 작업을 취소한다 — 기다리는 작업은 돌지 않고, 도는 작업은 코어가 브라우저를 닫고 결과를 버린다.
    * 취소했으면 `true`, 이미 끝났거나 없으면 `false`.
    */
   cancel(id: string): boolean {
     if (!this.options.store.cancelJob(id)) return false;
     this.cancelled.add(id);
+    this.inCore.get(id)?.cancel(id);
     return true;
   }
 
@@ -277,35 +249,47 @@ export class JobRunner {
     // 휘발이면 임시 폴더에 받고 끝에 지운다. 저장이면 데이터 폴더 아래 보존 기간 동안 둔다.
     const filesDir = join(dataDir, persist ? DATA_LAYOUT.downloads : DATA_LAYOUT.tmp, id);
     store.markRunning(id);
-    const observations: NavigationObservation[] = [];
+    const core = this.options.coreFor(config);
+    let observations: NavigationObservation[] = [];
     try {
-      // 프로필 이름이 있으면 데이터 폴더 아래 그 프로필을, 없으면 프로필을 정하지 않아 빈 임시 프로필로 뜬다(다른 수집과 겹쳐 돌 수 있다).
-      const requested = config.browserOptions?.userDataDir;
-      // 🔴 `worker`가 있으면 Chrome은 그 PC에서 돈다 — 프로필 폴더는 그 PC 경로라 이쪽에서 만들지 않는다(하이브가 띄울 때 정한다).
-      const remote = this.remoteLauncher(config);
-      const browserOptions: BrowserOptions = remote !== undefined || profileName(config) === null ? {} : { userDataDir: resolveProfileDir(dataDir, requested) };
-      const capturing = downloadKeys(config).size > 0 ? new CookieCapturingLauncher(remote) : undefined;
-      const launcher = capturing ?? remote;
-      const results = await this.execute({ config, browserOptions, ...(this.options.loginKeys === undefined ? {} : { loginKeys: this.options.loginKeys }), onNavigation: (o) => observations.push(o), ...(launcher === undefined ? {} : { launcher }) });
+      this.inCore.set(id, core);
+      const done = await core.run({ type: 'crawl', id, config, profile: config.browserOptions?.userDataDir ?? null });
       if (this.cancelled.has(id)) return;
-      this.judge(config, results);
-      const files = await this.download(config, results, filesDir, capturing?.cookies ?? []);
+      observations = done.navigations ?? [];
+      const { results, files } = await this.receive(core, id, config, filesDir);
       if (this.cancelled.has(id)) return;
+      this.judge(config, withoutDownloadCells(config, results));
       await this.complete(id, config, persist, results, files, notify);
     } catch (error) {
       if (this.cancelled.has(id)) return;
       await this.fail(id, config, error, observations, notify);
       rmSync(filesDir, { recursive: true, force: true });
     } finally {
+      this.inCore.delete(id);
+      core.release(id);
       if (!persist) rmSync(filesDir, { recursive: true, force: true });
     }
   }
 
-  /** 설정이 PC를 골랐으면 그 PC의 Chrome을 빌려 붙는 launcher를, 아니면 undefined(지금 길 그대로)를 돌려준다. */
-  private remoteLauncher(config: WebCrawlerConfig): BrowserLauncher | undefined {
-    if (config.worker === undefined) return undefined;
-    if (this.options.chrome === undefined) throw new Error(`워커 ${config.worker}의 Chrome을 빌릴 하이브 앱 API가 없다(HIVE_APP_API) — 하이브 앱으로 띄워야 PC를 고를 수 있다`);
-    return new HiveChromeLauncher(this.options.chrome, config.worker, undefined, profileName(config) !== null);
+  /** 코어의 결과 파일과 받은 파일을 제자리로 옮기고, 상대 경로를 그 자리의 경로로 바꾼다. */
+  private async receive(core: CoreClient, id: string, config: WebCrawlerConfig, filesDir: string): Promise<{ results: CollectionResult[]; files: DownloadedFile[] }> {
+    const resultFile = join(this.options.dataDir, DATA_LAYOUT.tmp, `${id}.result.json`);
+    await core.take(id, RESULT_FILE, resultFile);
+    const received = JSON.parse(readFileSync(resultFile, 'utf8')) as { results: CollectionResult[]; files: DownloadedFile[] };
+    rmSync(resultFile, { force: true });
+    const places = new Map<string, string>();
+    for (const file of received.files) {
+      if (file.localPath === '') continue;
+      const to = join(filesDir, basename(file.localPath));
+      await core.take(id, file.localPath, to);
+      places.set(file.localPath, to);
+      file.localPath = to;
+    }
+    const columns = new Set([...downloadKeys(config)].map((key) => `${key}_localPath`));
+    if (places.size > 0)
+      for (const collection of received.results)
+        for (const row of collection.extractions) for (const cell of row) if (columns.has(cell.dataKey)) cell.dataValue = places.get(cell.dataValue ?? '') ?? cell.dataValue;
+    return received;
   }
 
   /**
@@ -340,7 +324,7 @@ export class JobRunner {
   /** 실패를 까닭과 함께 남기고, `notify`면 알린다. */
   private async fail(id: string, config: WebCrawlerConfig, error: unknown, observations: readonly NavigationObservation[] = [], notify = true): Promise<void> {
     const message = error instanceof Error ? error.message : String(error);
-    const kind: FailureKind = classifyFailure(error, observations);
+    const kind: FailureKind = error instanceof CoreFailure ? error.kind : classifyFailure(error, observations);
     this.log(`수집 실패 ${id} [${kind}]: ${message}`);
     this.options.store.finishJob(id, { error: message, failureKind: kind });
     if (notify) await this.options.notify({ title: `수집 실패(${kind}): ${config.title}`, body: `${message} — 작업 ${id}`, level: 'error' });
@@ -367,11 +351,6 @@ export class JobRunner {
       await this.fail(jobId, config, error);
     }
     return this.options.store.getJob(jobId)!;
-  }
-
-  private async download(config: WebCrawlerConfig, results: CollectionResult[], dir: string, cookies: ProfileCookie[]): Promise<DownloadedFile[]> {
-    if (downloadKeys(config).size === 0) return [];
-    return downloadFiles({ config, results, baseUrl: applyArgsToUrl(config.url, config.args), dir, cookies });
   }
 
   private toFull(id: string, config: WebCrawlerConfig, results: CollectionResult[], files: DownloadedFile[]): FullResult {

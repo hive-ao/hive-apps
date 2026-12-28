@@ -2,19 +2,23 @@
  * @author Seok Kyun. Choi.
  * @since 2026-12-08
  */
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
-import { join } from 'node:path';
-import { ChromeNotFoundError, SecretError, setDefaultSecretResolver, type SecretResolver } from '@autocast/browser';
-import { applyArgsToUrl, buildExtractionScript, HumanBrowserPayloadError, inferValueShapesFromTable, isSafeCrawlUrl, previewWebCrawler, webCrawlerConfigRequestSchema, type CollectionResult, type LoginKeyProvider, type NavigationObservation, type WebCrawlerConfig } from '@autocast/web-crawler';
-import { applyDataDirEnv, DATA_LAYOUT, resolveDataDir, resolveProfileDir } from './data-dir.js';
+import { randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { SecretError, type BrowserLauncher, type SecretResolver } from '@autocast/browser';
+import { OutboundPauseStore, type OutboundPauseReason } from '@autocast/crawler-kit';
+import { applyArgsToUrl, buildExtractionScript, HumanBrowserPayloadError, inferValueShapesFromTable, webCrawlerConfigRequestSchema, type CollectionResult, type PreviewResult, type LoginKeyProvider, type NavigationObservation, type WebCrawlerConfig } from '@autocast/web-crawler';
+import { listProfileDirs } from './core/profile-list.js';
+import { RESULT_FILE, type AskRequest, type FromCore } from './core/protocol.js';
+import { childProcessCore, CoreClient, CoreFailure, inProcessCore, type CoreClientOptions, type CoreTransport } from './core-transport.js';
+import { applyDataDirEnv, DATA_LAYOUT, resolveDataDir } from './data-dir.js';
 import { clipCell, DEFAULT_MAX_PARALLEL, HEAD_ROWS, JobRunner, type CrawlExecutor, type FullResult, type JobSummary } from './job-runner.js';
 import { findConfigs, type ConfigMatch } from './config-find.js';
 import { CrawlFailure, InputError } from './errors.js';
 import { classifyFailure, FAILURE_HINTS, judgeResults, ShapeMismatchError } from './failure.js';
-import { ProfileSessions, type ProfileAct } from './profile-sessions.js';
-import type { BrowserLauncher } from '@autocast/browser';
+import { assertProfileName, noProfileSession, profileBusy, type ProfileAct, type ProfileSessions } from './profile-sessions.js';
 import { createHiveKeysTransport, HiveLoginKeys } from './hive-keys.js';
-import { createHiveChromeTransport, type HiveChromeTransport, type HiveWorker } from './hive-chrome.js';
+import { createHiveChromeTransport, HiveChromeLauncher, type HiveChromeTransport, type HiveWorker } from './hive-chrome.js';
 import { createNotifier, type Notifier } from './notify.js';
 import { Store, type JobRecord } from './store.js';
 
@@ -35,18 +39,15 @@ export class PrefixedEnvSecretResolver implements SecretResolver {
   }
 }
 
-/** 폴더 크기(바이트). 읽을 수 없는 것은 건너뛴다. */
-function dirSize(dir: string): number {
-  let total = 0;
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    const path = join(dir, entry.name);
-    try {
-      total += entry.isDirectory() ? dirSize(path) : entry.isFile() ? statSync(path).size : 0;
-    } catch {
-      // 사라졌거나 읽을 수 없다.
-    }
-  }
-  return total;
+const readIfAny = (path: string | undefined): string | null => (path && existsSync(path) ? readFileSync(path, 'utf8') : null);
+
+/** 코어가 알린 멈춘 사이트를 원본 파일에 합친다 — 호스트마다 더 늦은 시각을 남긴다. */
+function keepPause(file: string | undefined, event: Extract<FromCore, { type: 'paused' }>): void {
+  if (!file) return;
+  mkdirSync(dirname(file), { recursive: true });
+  const store = new OutboundPauseStore(file);
+  if ((store.read()[event.host]?.until ?? 0) >= event.until) return;
+  store.set(event.host, { until: event.until, reason: event.reason as OutboundPauseReason, ...(event.detail === undefined ? {} : { detail: event.detail }) });
 }
 
 /** `CRAWLER_MAX_PARALLEL` 값을 읽는다 — 양의 정수만 받고 아니면 기본값이다. */
@@ -138,6 +139,72 @@ export interface AppOptions {
   /** 프로필 세션의 요청마다 주소를 거르는 판정. 기본은 `isSafeCrawlUrl`(시험이 바꿔 끼운다). */
   profileIsSafe?: (url: string) => Promise<boolean>;
   log?: (message: string) => void;
+  /** 코어 진입점 파일. 주면 코어를 자식 프로세스로 띄우고, 없으면 이 프로세스 안에서 돈다(시험). */
+  coreEntry?: string;
+}
+
+/**
+ * 프로필 세션의 콘솔 쪽 — 브라우저는 코어가 쥐고, 같은 프로필의 수집을 기다리게 하는 잠금은 여기서 쥔다.
+ */
+class ConsoleProfiles {
+  private readonly releases = new Map<string, () => void>();
+  /** 여는 답보다 닫힘이 먼저 온 세션. */
+  private readonly closedEarly = new Set<string>();
+
+  constructor(
+    private readonly core: () => CoreClient,
+    private readonly acquire: (profile: string) => (() => void) | undefined,
+  ) {}
+
+  /** 열려 있는 세션 수(시험·진단용). */
+  get size(): number {
+    return this.releases.size;
+  }
+
+  async open(input: { profile: string; url?: string; headed?: boolean }): ReturnType<ProfileSessions['open']> {
+    assertProfileName(input.profile);
+    const release = this.acquire(input.profile);
+    if (release === undefined) throw profileBusy(input.profile);
+    try {
+      const opened = await this.send<Awaited<ReturnType<ProfileSessions['open']>>>({ type: 'profile_open', id: randomUUID(), ...input });
+      if (this.closedEarly.delete(opened.profile_session_id)) release();
+      else this.releases.set(opened.profile_session_id, release);
+      return opened;
+    } catch (error) {
+      release();
+      throw error;
+    }
+  }
+
+  async act(sessionId: string, act: ProfileAct): Promise<Record<string, unknown>> {
+    if (!this.releases.has(sessionId)) throw noProfileSession(sessionId);
+    return this.send({ type: 'profile_act', id: randomUUID(), profile_session_id: sessionId, act });
+  }
+
+  async close(sessionId: string): ReturnType<ProfileSessions['close']> {
+    if (!this.releases.has(sessionId)) throw noProfileSession(sessionId);
+    return this.send({ type: 'profile_close', id: randomUUID(), profile_session_id: sessionId });
+  }
+
+  async closeAll(): Promise<void> {
+    await Promise.allSettled([...this.releases.keys()].map((id) => this.close(id)));
+  }
+
+  closed(sessionId: string): void {
+    const release = this.releases.get(sessionId);
+    if (release === undefined) return void this.closedEarly.add(sessionId);
+    this.releases.delete(sessionId);
+    release();
+  }
+
+  private async send<T>(request: Parameters<CoreClient['run']>[0]): Promise<T> {
+    const core = this.core();
+    try {
+      return (await core.run(request)).value as T;
+    } finally {
+      core.release(request.id);
+    }
+  }
 }
 
 /** HTTP와 MCP가 함께 쓰는 서비스 계층이다. */
@@ -145,7 +212,10 @@ export class App {
   readonly dataDir: string;
   readonly store: Store;
   readonly runner: JobRunner;
-  readonly profiles: ProfileSessions;
+  readonly profiles: ConsoleProfiles;
+  private readonly core: CoreClient;
+  /** 빌린 Chrome으로 도는 수집(설정의 `worker`)은 언제나 이 프로세스 안 코어다. */
+  private readonly localCore: CoreClient;
   private readonly loginKeys: LoginKeyProvider;
   private readonly chrome: HiveChromeTransport | undefined;
 
@@ -157,28 +227,65 @@ export class App {
     this.loginKeys = options.loginKeys ?? new HiveLoginKeys(this.dataDir, createHiveKeysTransport(env, options.log), Date.now, options.notify ?? createNotifier(env, options.log));
     const chrome = options.chrome ?? createHiveChromeTransport(env, options.log);
     this.chrome = chrome;
+    const resolver = new PrefixedEnvSecretResolver(env);
+    const log = options.log ?? ((m: string) => console.error(m));
+    const clientOptions = (transport: CoreTransport): CoreClientOptions => ({
+      transport,
+      hello: () => ({
+        allowPrivateNetwork: /^(1|true)$/i.test(env.AUTOCAST_CRAWLER_ALLOW_PRIVATE_NETWORK?.trim() ?? ''),
+        outbound: { pauses: readIfAny(env.AUTOCAST_OUTBOUND_PAUSES_FILE), hosts: readIfAny(env.AUTOCAST_OUTBOUND_HOSTS_FILE) },
+      }),
+      answer: (request) => this.answer(request, resolver),
+      loginFailed: (fingerprint) => this.loginKeys.reportFailure(fingerprint),
+      paused: (event) => keepPause(env.AUTOCAST_OUTBOUND_PAUSES_FILE, event),
+      profileClosed: (sessionId) => this.profiles.closed(sessionId),
+    });
+    this.localCore = new CoreClient(
+      clientOptions(
+        inProcessCore({
+          dataDir: this.dataDir,
+          env,
+          log,
+          launcherFor: (config) => this.borrowedLauncher(config),
+          ...(options.execute === undefined ? {} : { execute: options.execute }),
+          ...(options.launcher === undefined ? {} : { launcher: options.launcher }),
+          ...(options.profileIsSafe === undefined ? {} : { profileIsSafe: options.profileIsSafe }),
+          ...(options.profileIdleMs === undefined ? {} : { profileIdleMs: options.profileIdleMs }),
+        }),
+      ),
+    );
+    this.core = options.coreEntry === undefined ? this.localCore : new CoreClient(clientOptions(childProcessCore({ entry: options.coreEntry, dataDir: this.dataDir, env })));
     this.runner = new JobRunner({
       store: this.store,
       dataDir: this.dataDir,
       notify: options.notify ?? createNotifier(env, options.log),
-      loginKeys: this.loginKeys,
-      ...(chrome === undefined ? {} : { chrome }),
-      ...(options.execute === undefined ? {} : { execute: options.execute }),
+      coreFor: (config) => (config.worker === undefined ? this.core : this.localCore),
       maxParallel: options.maxParallel ?? parseMaxParallel(env.CRAWLER_MAX_PARALLEL),
-      ...(options.log === undefined ? {} : { log: options.log }),
+      log,
     });
-    const resolver = new PrefixedEnvSecretResolver(env);
-    setDefaultSecretResolver(resolver);
-    this.profiles = new ProfileSessions({
-      dataDir: this.dataDir,
-      resolver,
-      env,
-      acquireProfile: (profile) => this.runner.acquireProfile(profile),
-      ...(options.launcher === undefined ? {} : { launcher: options.launcher }),
-      ...(options.profileIdleMs === undefined ? {} : { idleMs: options.profileIdleMs }),
-      ...(options.profileIsSafe === undefined ? {} : { isSafe: options.profileIsSafe }),
-      ...(options.log === undefined ? {} : { log: options.log }),
-    });
+    this.profiles = new ConsoleProfiles(
+      () => this.core,
+      (profile) => this.runner.acquireProfile(profile),
+    );
+  }
+
+  /** 코어의 `ask`에 답한다. 🔴 값은 돌려줄 뿐 어디에도 남기지 않는다. */
+  private async answer(request: AskRequest, resolver: SecretResolver): Promise<unknown> {
+    switch (request.kind) {
+      case 'login':
+        return this.loginKeys.credentials(request.keys, { host: request.host, title: request.title });
+      case 'api':
+        return (await this.loginKeys.secrets?.(request.names, { host: request.host, title: request.title })) ?? { status: 'missing', missing: request.names };
+      case 'secret':
+        return resolver.resolve(request.name, request.target);
+    }
+  }
+
+  /** 설정이 PC를 골랐으면 그 PC의 Chrome을 빌려 붙는 launcher를, 아니면 undefined(지금 길 그대로)를 돌려준다. */
+  private borrowedLauncher(config: WebCrawlerConfig): BrowserLauncher | undefined {
+    if (config.worker === undefined) return undefined;
+    if (this.chrome === undefined) throw new Error(`워커 ${config.worker}의 Chrome을 빌릴 하이브 앱 API가 없다(HIVE_APP_API) — 하이브 앱으로 띄워야 PC를 고를 수 있다`);
+    return new HiveChromeLauncher(this.chrome, config.worker, undefined, Boolean(config.browserOptions?.userDataDir));
   }
 
   /** 설정을 검사해 이름으로 저장한다. 모양이 틀리면 {@link InputError}. */
@@ -244,20 +351,7 @@ export class App {
    */
   async tryCrawl(input: { config: unknown; args?: Record<string, unknown> }): Promise<TryResult> {
     const config = this.parse(input.config);
-    let raw: CollectionResult[] = [];
-    let preview;
-    try {
-      preview = await previewWebCrawler({
-        config,
-        ...(input.args === undefined ? {} : { args: input.args }),
-        browserOptions: { userDataDir: resolveProfileDir(this.dataDir, 'try') },
-        requestGuard: (url) => isSafeCrawlUrl(url),
-        loginKeys: this.loginKeys,
-        onCollections: (collections) => (raw = collections),
-      });
-    } catch (error) {
-      throw new CrawlFailure(error instanceof Error ? error.message : String(error), classifyFailure(error), error instanceof ChromeNotFoundError ? error.hint : undefined);
-    }
+    const { preview, raw } = await this.preview(config, input.args);
     const problems = judgeResults(raw, config.collectionConfigs, config.shapeCheck ?? true);
     if (problems.length > 0) {
       const observations: NavigationObservation[] = preview.collections.flatMap((c) => (c.requestedUrl === undefined || c.finalUrl === undefined ? [] : [{ dataKey: c.dataKey, requestedUrl: c.requestedUrl, finalUrl: c.finalUrl, statusCode: c.statusCode ?? null, ...(c.pageText === undefined ? {} : { pageText: c.pageText }) }]));
@@ -279,6 +373,23 @@ export class App {
       // 견본 행에서 뽑은 값 꼴 — 설정의 collectionConfigs[].valueShapes에 넣어 저장하면 수집마다 대조한다.
       suggestedValueShapes: Object.fromEntries(preview.collections.map((c) => [c.dataKey, inferValueShapesFromTable(c.data)])),
     };
+  }
+
+  /** 시험 수집을 코어에 맡기고 결과 파일을 받는다. */
+  private async preview(config: WebCrawlerConfig, args: Record<string, unknown> | undefined): Promise<{ preview: PreviewResult; raw: CollectionResult[] }> {
+    const id = randomUUID();
+    const resultFile = join(this.dataDir, DATA_LAYOUT.tmp, `${id}.result.json`);
+    try {
+      await this.core.run({ type: 'try', id, config, profile: 'try', ...(args === undefined ? {} : { args }) });
+      await this.core.take(id, RESULT_FILE, resultFile);
+      return JSON.parse(readFileSync(resultFile, 'utf8')) as { preview: PreviewResult; raw: CollectionResult[] };
+    } catch (error) {
+      const failure = error instanceof CoreFailure ? error : undefined;
+      throw new CrawlFailure(error instanceof Error ? error.message : String(error), failure?.kind ?? classifyFailure(error), failure?.hint);
+    } finally {
+      this.core.release(id);
+      rmSync(resultFile, { force: true });
+    }
   }
 
   /**
@@ -347,12 +458,7 @@ export class App {
 
   /** 데이터 폴더 아래 프로필의 이름과 크기(MB)만 낸다 — 내용은 보이지 않는다. */
   listProfiles(): { profile: string; size_mb: number }[] {
-    const root = join(this.dataDir, DATA_LAYOUT.profiles);
-    if (!existsSync(root)) return [];
-    return readdirSync(root, { withFileTypes: true })
-      .filter((entry) => entry.isDirectory())
-      .map((entry) => ({ profile: entry.name, size_mb: Math.round((dirSize(join(root, entry.name)) / 1024 / 1024) * 10) / 10 }))
-      .sort((a, b) => a.profile.localeCompare(b.profile));
+    return listProfileDirs(this.dataDir);
   }
 
   /** 저장된 설정(이름 = `config_id`)을 읽어 검사한다. */
@@ -460,6 +566,7 @@ export class App {
   async close(): Promise<void> {
     await this.profiles.closeAll();
     await this.runner.idle();
+    await Promise.all([this.core.close(), this.localCore.close()]);
     this.store.close();
   }
 }

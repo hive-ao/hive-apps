@@ -3,6 +3,8 @@
  * @author Seok Kyun. Choi.
  * @since 2026-12-08
  */
+import { existsSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { App } from './app.js';
 import { startHttpServer } from './http-server.js';
@@ -28,7 +30,9 @@ async function main(argv: string[]): Promise<void> {
   if (command === 'mcp') redirectConsoleToStderr();
   const env = process.env;
   const port = Number(env.CRAWLER_PORT ?? env.HIVE_APP_PORT ?? DEFAULT_PORT);
-  const app = new App({ env });
+  // 묶음에서는 옆의 `core.mjs`, 빌드 폴더에서는 `core/main.js`다.
+  const packed = fileURLToPath(new URL('./core.mjs', import.meta.url));
+  const app = new App({ env, coreEntry: existsSync(packed) ? packed : fileURLToPath(new URL('./core/main.js', import.meta.url)) });
   console.error(`데이터 폴더: ${app.dataDir}`);
   // 보존 기간이 지난 결과·휘발 시간이 지난 결과를 시작할 때와 한 시간마다 치운다.
   app.sweep();
