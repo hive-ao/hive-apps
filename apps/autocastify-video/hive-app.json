@@ -5,6 +5,10 @@
   "run": {
     "command": "scripts/hive-app.sh"
   },
+  "ui": {
+    "path": "/",
+    "icon": "camera"
+  },
   "requires": [
     "ffmpeg"
   ],
