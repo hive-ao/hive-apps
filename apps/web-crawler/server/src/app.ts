@@ -154,7 +154,7 @@ export class App {
     this.dataDir = options.dataDir ?? resolveDataDir(env);
     applyDataDirEnv(env, this.dataDir);
     this.store = new Store(join(this.dataDir, DATA_LAYOUT.db));
-    this.loginKeys = options.loginKeys ?? new HiveLoginKeys(this.dataDir, createHiveKeysTransport(env, options.log));
+    this.loginKeys = options.loginKeys ?? new HiveLoginKeys(this.dataDir, createHiveKeysTransport(env, options.log), Date.now, options.notify ?? createNotifier(env, options.log));
     const chrome = options.chrome ?? createHiveChromeTransport(env, options.log);
     this.chrome = chrome;
     this.runner = new JobRunner({
