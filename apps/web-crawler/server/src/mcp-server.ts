@@ -334,7 +334,7 @@ export function createCrawlerMcpServer(app: App): McpServer {
   server.registerTool(
     'profile_list',
     { annotations: { readOnlyHint: true }, title: '로그인 프로필 목록', description: '데이터 폴더 아래 로그인 프로필의 이름과 크기(MB)만 낸다. 내용은 보이지 않는다.', inputSchema: {} },
-    async () => contract(() => ({ profiles: app.listProfiles() })),
+    async () => contractAsync(async () => ({ profiles: await app.listProfiles() })),
   );
 
   server.registerTool(

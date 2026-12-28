@@ -184,7 +184,7 @@ async function handle(app: App, port: () => number, req: IncomingMessage, res: S
     if (view.state === 'done') return send(res, 200, { ok: true, job_id: view.id, state: view.state, summary: view.summary });
     return send(res, 422, { ok: false, cause: view.failureKind ?? 'error', message: view.error, job_id: view.id });
   }
-  if (path === '/v1/profiles' && method === 'GET') return send(res, 200, { ok: true, profiles: app.listProfiles() });
+  if (path === '/v1/profiles' && method === 'GET') return send(res, 200, { ok: true, profiles: await app.listProfiles() });
 
   const job = /^\/v1\/crawls\/([^/]+)(\/result)?$/.exec(path);
   if (job && method === 'GET') {

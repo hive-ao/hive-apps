@@ -314,7 +314,7 @@ describe('C6-3·4 사람 브라우저 길 · 제3자 요청 차단 (시험 사�
   it('프로필 목록은 이름과 크기만 낸다', async () => {
     mkdirSync(join(dir, 'profiles', 'login-a'), { recursive: true });
     writeFileSync(join(dir, 'profiles', 'login-a', 'Cookies'), 'x'.repeat(2048));
-    expect(app.listProfiles()).toEqual([{ profile: 'login-a', size_mb: 0 }]);
+    expect(await app.listProfiles()).toEqual([{ profile: 'login-a', size_mb: 0 }]);
   });
 
   it('제3자(광고) 요청을 막으면 시간 초과 없이 끝나고, 끄면 광고 스크립트에 붙들려 시간 초과로 실패한다', async () => {

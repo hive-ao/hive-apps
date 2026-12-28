@@ -8,7 +8,6 @@ import { dirname, join } from 'node:path';
 import { SecretError, type BrowserLauncher, type SecretResolver } from '@autocast/browser';
 import { OutboundPauseStore, type OutboundPauseReason } from '@autocast/crawler-kit';
 import { applyArgsToUrl, buildExtractionScript, HumanBrowserPayloadError, inferValueShapesFromTable, webCrawlerConfigRequestSchema, type CollectionResult, type PreviewResult, type LoginKeyProvider, type NavigationObservation, type WebCrawlerConfig } from '@autocast/web-crawler';
-import { listProfileDirs } from './core/profile-list.js';
 import { RESULT_FILE, type AskRequest, type FromCore } from './core/protocol.js';
 import { childProcessCore, CoreClient, CoreFailure, inProcessCore, type CoreClientOptions, type CoreTransport } from './core-transport.js';
 import { applyDataDirEnv, DATA_LAYOUT, resolveDataDir } from './data-dir.js';
@@ -457,8 +456,13 @@ export class App {
   }
 
   /** 데이터 폴더 아래 프로필의 이름과 크기(MB)만 낸다 — 내용은 보이지 않는다. */
-  listProfiles(): { profile: string; size_mb: number }[] {
-    return listProfileDirs(this.dataDir);
+  async listProfiles(): Promise<{ profile: string; size_mb: number }[]> {
+    const id = randomUUID();
+    try {
+      return (await this.core.run({ type: 'profile_list', id })).value as { profile: string; size_mb: number }[];
+    } finally {
+      this.core.release(id);
+    }
   }
 
   /** 저장된 설정(이름 = `config_id`)을 읽어 검사한다. */
