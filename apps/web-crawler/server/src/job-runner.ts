@@ -16,6 +16,7 @@ import {
   type BrowserOptions,
   type CollectionResult,
   type ExtractionSpec,
+  type FormStateField,
   type LoginKeyProvider,
   type NavigationObservation,
   type WebCrawlerConfig,
@@ -79,7 +80,7 @@ export interface FullResult {
   title: string;
   url: string;
   finishedAt: string;
-  collections: { dataKey: string; dataName: string; contentType: string; headers: unknown[]; data: Record<string, unknown>[] }[];
+  collections: { dataKey: string; dataName: string; contentType: string; headers: unknown[]; data: Record<string, unknown>[]; formState?: FormStateField[] }[];
   files: DownloadedFile[];
 }
 
@@ -383,7 +384,7 @@ export class JobRunner {
       files,
       collections: results.map((collection) => {
         const table = transformer.process(collection.extractions) ?? { headers: [], data: [] };
-        return { dataKey: collection.dataKey, dataName: collection.dataName, contentType: collection.contentType, headers: table.headers as unknown[], data: table.data as Record<string, unknown>[] };
+        return { dataKey: collection.dataKey, dataName: collection.dataName, contentType: collection.contentType, headers: table.headers as unknown[], data: table.data as Record<string, unknown>[], ...(collection.formState === undefined ? {} : { formState: collection.formState }) };
       }),
     };
   }

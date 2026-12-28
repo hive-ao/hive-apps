@@ -15,6 +15,7 @@ import type { AddressInfo } from 'node:net';
  *  - `/login`       로그인 폼(`#user`·`#pass`·`#go`). POST는 사용자 `tester`·비밀번호 `LOGIN_PASSWORD`면 **만료가 있는 쿠키 `auth=1`**(로그인 유지)을 심고 `/home`으로 보낸다. 틀리면 「로그인 실패」.
  *  - `/home`        쿠키 `auth=1`이 있으면 「환영 tester」와 상품 1행, 없으면 「로그인이 필요하다」(상품 없음).
 
+ *  - `/filter`      조회 조건 칸이 있는 상품 3행. HTML의 선택값은 「전체」이고 **스크립트가 「지연」으로 바꾼다**.
  *  - `/secret`      내부 서비스 흉내 — 불린 횟수를 `secretHits()`로 센다.
  *  - `/links?to=U`  U(다른 사이트 주소)로 가는 링크 `#to-other`·새 탭 링크 `#newtab`·`/redir`로 가는 링크 `#to-redirect`·`window.open`으로 내부 주소를 여는 단추 `#open-popup`·페이지 안 fetch 단추 `#do-fetch`(끝나면 제목이 `fetched`/`fetch-blocked`)가 있다.
  *  - `/redir?to=U`  U로 302를 보낸다.
@@ -59,6 +60,14 @@ export async function startTestSite(): Promise<{ server: Server; url: string; ad
         authed
           ? '<!doctype html><title>홈</title><h1>환영 tester</h1><ul><li class="item"><a class="name" href="/p/1">회원 전용 상품</a><span class="price">9,000원</span></li></ul>'
           : '<!doctype html><title>홈</title><p>로그인이 필요하다</p>',
+      );
+    }
+    if (url.pathname === '/filter') {
+      res.setHeader('content-type', 'text/html; charset=utf-8');
+      return void res.end(
+        '<!doctype html><title>조회</title><label for="status">상태</label><select id="status" name="status"><option value="">전체</option><option value="d">지연</option></select>' +
+          '<ul><li class="item"><a class="name" href="/p/1">사과</a></li><li class="item"><a class="name" href="/p/2">배</a></li><li class="item"><a class="name" href="/p/3">감</a></li></ul>' +
+          "<script>document.getElementById('status').value='d'</script>",
       );
     }
     if (url.pathname === '/secret') {

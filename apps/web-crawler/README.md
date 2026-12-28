@@ -147,7 +147,7 @@ node server/dist/main.js mcp --with-http  # stdio MCP + HTTP (하이브 앱이 �
 | `collect_save {config_id, args?, max_pages?, retention_days}` | **쓰기** | 결과·받은 파일을 남기는 수집(`retention_days` N일, 0=영구) |
 | `job_status {job_id}` | 읽기 | 상태와 실패 까닭 |
 | `job_result {job_id}` | 읽기 | `{rows_total, pages, columns, head(5행·칸당 120자), rows_file, files_dir, files, quality, expires_at, saved}` + 기존 `summary` |
-| `result_page {job_id, offset, limit≤200}` | 읽기 | 행을 쪽으로 읽는다 |
+| `result_page {job_id, offset, limit≤200}` | 읽기 | 행을 쪽으로 읽는다. 설정이 `captureFormState: true`면 화면의 조회 조건 `form_state[]`도 낸다 |
 | `job_cancel {job_id}` | 읽기 | 끝나지 않은 작업 취소(도는 작업은 결과를 버린다) |
 | `extract_script`·`submit_extraction` | 읽기 | 사람 브라우저 길 |
 | `profile_list {}` | 읽기 | 프로필 이름·크기 |

@@ -10,7 +10,7 @@ import { z } from 'zod';
 import { App, CONFIG_DEFAULTS, InputError, type JobView } from './app.js';
 import { CrawlFailure } from './errors.js';
 import { classifyFailure, FAILURE_HINTS } from './failure.js';
-import { clipCell, HEAD_ROWS, VOLATILE_TTL_MS } from './job-runner.js';
+import { clipCell, HEAD_ROWS, VOLATILE_TTL_MS, type FullResult } from './job-runner.js';
 
 function json(data: unknown) {
   return { content: [{ type: 'text' as const, text: JSON.stringify(data) }] };
@@ -28,6 +28,13 @@ class JobFailure extends Error {
 const PAGE_LIMIT_MAX = 200;
 
 const CONFIG_ID = /^[\w.-]{1,64}$/;
+
+/** 수집마다의 조회 조건을 수집 순서대로 잇고 네 값이 같은 항목은 하나만 둔다. 어느 수집에도 없으면 `undefined`(모름) — 빈 배열(조건 칸 없음)과 다르다. */
+function mergeFormState(collections: FullResult['collections']): FullResult['collections'][number]['formState'] {
+  const known = collections.flatMap((c) => (c.formState === undefined ? [] : [c.formState]));
+  if (known.length === 0) return undefined;
+  return [...new Map(known.flat().map((f) => [JSON.stringify([f.name, f.label, f.type, f.value]), f])).values()];
+}
 
 /** `save_config`에서 `config_id`를 안 줬을 때 제목으로 정한다 — 이름 꼴에 안 맞는 제목(한글 등)이면 제목 해시다. */
 function deriveConfigId(config: Record<string, unknown>): string {
@@ -459,16 +466,18 @@ export function createCrawlerMcpServer(app: App): McpServer {
     {
       annotations: { readOnlyHint: true },
       title: '수집 결과 행 쪽',
-      description: '끝난 작업의 행을 offset부터 limit(최대 200)개 낸다. 수집이 여럿이면 수집 순서대로 이은 행이다.',
+      description: '끝난 작업의 행을 offset부터 limit(최대 200)개 낸다. 수집이 여럿이면 수집 순서대로 이은 행이다. 설정 `captureFormState: true`인 수집이면 화면의 조회 조건을 form_state로 함께 낸다(빈 배열은 조건 칸 없음, 칸이 없으면 모름).',
       inputSchema: { job_id: z.string(), offset: z.number().int().min(0), limit: z.number().int().min(1).max(PAGE_LIMIT_MAX) },
     },
     async ({ job_id, offset, limit }) =>
       contract(() => {
         const job = jobOrThrow(job_id);
         if (job.state === 'failed') throw new JobFailure(job);
-        const rows = allRows(job.id);
-        if (rows === undefined) throw new InputError(job.resultGone ?? '아직 끝나지 않았거나 결과를 읽을 수 없다', 'not_found', 'job_status로 상태를 본다');
-        return { job_id: job.id, rows_total: rows.length, offset, rows: rows.slice(offset, offset + limit) };
+        const full = app.readFullResult(job.id);
+        if (full === undefined) throw new InputError(job.resultGone ?? '아직 끝나지 않았거나 결과를 읽을 수 없다', 'not_found', 'job_status로 상태를 본다');
+        const rows = full.collections.flatMap((c) => c.data);
+        const formState = mergeFormState(full.collections);
+        return { job_id: job.id, rows_total: rows.length, offset, rows: rows.slice(offset, offset + limit), ...(formState === undefined ? {} : { form_state: formState }) };
       }),
   );
 
