@@ -155,7 +155,7 @@ export class HiveLoginKeys implements LoginKeyProvider {
     this.deniedNotifiedAt.set(id, this.now());
     await this.notify({
       title: '웹수집기 키 허용 필요',
-      body: `키 ${name}을(를) ${host}에 쓰도록 허용해야 한다 — \`hivectl key set ${name} --app web-crawler --allow-host ${host}\``,
+      body: `키 ${name}을(를) ${host}에 쓰도록 허용해야 한다 — \`hivectl key hosts ${name} --app web-crawler --add ${host}\``,
       level: 'error',
     });
   }

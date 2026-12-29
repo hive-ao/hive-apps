@@ -86,8 +86,9 @@ describe('키 읽기의 허용 호스트', () => {
     expect(requested).toEqual([]);
     expect(notified).toHaveLength(3);
     for (const [index, name] of ['LOGIN_X_USER', 'LOGIN_X_PASS', 'API_X'].entries()) {
-      expect(notified[index]!.body).toContain(`hivectl key set ${name} --app web-crawler --allow-host other.test`);
+      expect(notified[index]!.body).toContain(`hivectl key hosts ${name} --app web-crawler --add other.test`);
     }
+    for (const { body } of notified) expect(body).not.toMatch(/key set|--allow-host/);
     const said = JSON.stringify(notified) + logs.join('\n');
     for (const value of Object.values(STORED)) expect(said).not.toContain(value);
 
