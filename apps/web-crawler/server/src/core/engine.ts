@@ -26,6 +26,7 @@ import { classifyFailure, judgeResults } from '../failure.js';
 import { downloadFiles, downloadKeys } from '../file-download.js';
 import { ProfileSessions } from '../profile-sessions.js';
 import { CancellableLauncher, CookieCapturingLauncher, PipedLauncher } from './launchers.js';
+import { keepPause } from './pauses.js';
 import { listProfileDirs } from './profile-list.js';
 import { RESULT_FILE, type AskRequest, type FromCore, type ToCore } from './protocol.js';
 
@@ -42,8 +43,6 @@ export interface CoreOptions {
   execute?: CrawlExecutor;
   /** 프로필 세션이 브라우저를 띄우는 방법(시험에서 바꿔 끼운다). */
   launcher?: BrowserLauncher;
-  /** 이 PC가 아닌 브라우저로 도는 설정이면 그 launcher를, 아니면 undefined를 돌려준다. */
-  launcherFor?: (config: WebCrawlerConfig) => BrowserLauncher | undefined;
   profileIsSafe?: (url: string) => Promise<boolean>;
   profileIdleMs?: number;
   log?: (message: string) => void;
@@ -105,11 +104,10 @@ export function createCore(options: CoreOptions, send: (message: FromCore) => vo
     const execute = options.execute ?? ((o) => executeWebCrawler({ ...o, requestGuard: (url) => isSafeCrawlUrl(url) }));
     const observations: NavigationObservation[] = [];
     try {
-      const remote = options.launcherFor?.(config);
-      // 프로필 이름이 있으면 그 프로필을, 없으면 빈 임시 프로필로 뜬다. 빌린 Chrome의 프로필은 그 PC가 정한다.
-      const browserOptions: BrowserOptions = remote !== undefined || !profile ? {} : { userDataDir: resolveProfileDir(options.dataDir, profile) };
-      if (options.execute === undefined) job.launcher = new CancellableLauncher(remote ?? new PipedLauncher());
-      const base = job.launcher ?? remote;
+      // 프로필 이름이 있으면 그 프로필을, 없으면 빈 임시 프로필로 뜬다.
+      const browserOptions: BrowserOptions = profile ? { userDataDir: resolveProfileDir(options.dataDir, profile) } : {};
+      if (options.execute === undefined) job.launcher = new CancellableLauncher(new PipedLauncher());
+      const base = job.launcher;
       const capturing = downloadKeys(config).size > 0 ? new CookieCapturingLauncher(base) : undefined;
       const launcher = capturing ?? base;
       const results = await execute({ config, browserOptions, loginKeys, onNavigation: (o) => observations.push(o), ...(launcher === undefined ? {} : { launcher }) });
@@ -211,6 +209,8 @@ export function createCore(options: CoreOptions, send: (message: FromCore) => vo
           return reply(message.id, () => profiles.close(message.profile_session_id));
         case 'profile_list':
           return reply(message.id, () => listProfileDirs(options.dataDir));
+        case 'paused':
+          return keepPause(options.env.AUTOCAST_OUTBOUND_PAUSES_FILE, message);
         case 'hello':
           // 판 확인과 받은 값 두기는 통로를 연 쪽이 한다.
           return;

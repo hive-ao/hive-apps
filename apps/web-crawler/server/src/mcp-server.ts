@@ -43,6 +43,9 @@ function deriveConfigId(config: Record<string, unknown>): string {
   return slug.length >= 3 ? slug : `config-${createHash('sha1').update(title).digest('hex').slice(0, 10)}`;
 }
 
+const PROFILE_WORKER = '프로필이 있는 PC(하이브 워커의 id나 이름). 비우면 이 앱의 기본 워커. 프로필은 PC마다 따로다';
+const WORKER_DESCRIPTION = '수집할 PC(하이브 워커의 id나 이름). 그 PC에 깔린 앱 코어가 그 PC의 Chrome과 로그인 프로필로 수집한다. 생략하면 하이브에 정해 둔 이 앱의 기본 워커, 안 정했으면 메인. 설정·결과·받은 파일은 이 PC와 무관하게 앱 데이터 폴더에 남는다.';
+
 /**
  * `config_schema`의 `schema` — 실제 설정 스키마에서 만든다. 이 서버는 안드로이드·AI 구현을 꽂지 않으므로 그 칸은 뺀다.
  * 🔴 구현을 꽂으면 아래 옵션을 켠다(수집이 안 되는 칸을 AI 세션이 쓰지 않게).
@@ -53,6 +56,7 @@ export const CONFIG_SCHEMA = relaxDefaults(buildWebCrawlerConfigJsonSchema({ and
 function relaxDefaults(schema: Record<string, unknown>): Record<string, unknown> {
   const properties = { ...(schema.properties as Record<string, Record<string, unknown>>) };
   properties.timeout = { ...properties.timeout, default: CONFIG_DEFAULTS.timeout, description: `밀리초. 생략하면 ${CONFIG_DEFAULTS.timeout}` };
+  if (properties.worker !== undefined) properties.worker = { ...properties.worker, description: WORKER_DESCRIPTION };
   properties.maxConcurrency = { ...properties.maxConcurrency, default: CONFIG_DEFAULTS.maxConcurrency, description: `동시 수집 수. 생략하면 ${CONFIG_DEFAULTS.maxConcurrency}` };
   const required = (schema.required as string[] | undefined)?.filter((name) => name !== 'timeout' && name !== 'maxConcurrency');
   return { ...schema, properties, ...(required === undefined ? {} : { required }) };
@@ -333,8 +337,8 @@ export function createCrawlerMcpServer(app: App): McpServer {
 
   server.registerTool(
     'profile_list',
-    { annotations: { readOnlyHint: true }, title: '로그인 프로필 목록', description: '데이터 폴더 아래 로그인 프로필의 이름과 크기(MB)만 낸다. 내용은 보이지 않는다.', inputSchema: {} },
-    async () => contractAsync(async () => ({ profiles: await app.listProfiles() })),
+    { annotations: { readOnlyHint: true }, title: '로그인 프로필 목록', description: '고른 PC의 로그인 프로필 이름과 크기(MB)만 낸다. 내용은 보이지 않는다.', inputSchema: { worker: z.string().optional().describe(PROFILE_WORKER) } },
+    async ({ worker }) => contractAsync(async () => ({ profiles: await app.listProfiles(worker) })),
   );
 
   server.registerTool(
@@ -344,9 +348,9 @@ export function createCrawlerMcpServer(app: App): McpServer {
       title: '로그인 프로필 브라우저 열기',
       description:
         '🔴 로그인을 한 걸음씩 풀 때 쓴다 — 프로필(이름만, 데이터 폴더/profiles/<이름>)로 브라우저를 열고 {profile_session_id}를 돌려준다. url을 주면 거기로 간다. 수집이 그 프로필을 쓰는 중이면 app_busy. 열고 오래(기본 10분) 안 쓰면 스스로 닫힌다. 다 풀면 profile_close로 닫아야 로그인이 프로필에 남아 같은 프로필의 수집이 이어 쓴다(만료가 있는 쿠키만 남는다). 프로필 삭제 동작은 없다 — 지우려면 사람이 데이터 폴더에서 지운다.',
-      inputSchema: { profile: z.string().describe('프로필 이름 — 영문·숫자·_.- (경로 문자 불가)'), url: z.string().optional(), headed: z.boolean().optional().describe('창을 띄운다(사람이 직접 풀 때). 표시 장치가 없으면 실패한다') },
+      inputSchema: { profile: z.string().describe('프로필 이름 — 영문·숫자·_.- (경로 문자 불가)'), url: z.string().optional(), headed: z.boolean().optional().describe('창을 띄운다(사람이 직접 풀 때). 표시 장치가 없으면 실패한다'), worker: z.string().optional().describe(PROFILE_WORKER) },
     },
-    async (input) => contractAsync(() => app.profileOpen({ profile: input.profile, ...(input.url === undefined ? {} : { url: input.url }), ...(input.headed === undefined ? {} : { headed: input.headed }) })),
+    async (input) => contractAsync(() => app.profileOpen({ profile: input.profile, ...(input.url === undefined ? {} : { url: input.url }), ...(input.headed === undefined ? {} : { headed: input.headed }), ...(input.worker === undefined ? {} : { worker: input.worker }) })),
   );
 
   server.registerTool(

@@ -1,5 +1,5 @@
 /**
- * 콘솔이 코어를 부르는 길 — 콘솔은 {@link CoreTransport}만 안다. 구현은 둘이다: 같은 PC의 자식 프로세스(실제 실행), 같은 프로세스 안(시험·빌린 Chrome).
+ * 콘솔이 코어를 부르는 길 — 콘솔은 {@link CoreTransport}만 안다. 구현은 셋이다: 하이브 앱 API(`hive-core.ts`), 같은 PC의 자식 프로세스(하이브 밖), 같은 프로세스 안(시험).
  *
  * @author Seok Kyun. Choi.
  * @since 2026-12-29
@@ -17,12 +17,14 @@ import type { FailureKind } from './failure.js';
 
 export interface CoreEvents {
   message(message: FromCore): void;
-  /** 콘솔이 닫지 않았는데 통로가 끊겼다. */
-  closed(reason: string): void;
+  /** 콘솔이 닫지 않았는데 통로가 끊겼다. `whole`이면 `reason`이 그대로 실패 글이다. */
+  closed(reason: string, whole?: boolean): void;
 }
 
 export interface CoreLink {
   send(message: ToCore): void;
+  /** 곧 {@link take}할 파일들을 한 번에 가져와 둔다. 옮겨 오는 값이 없는 통로는 두지 않는다. */
+  prepare?(jobId: string, paths: string[]): Promise<void>;
   /** 일 폴더의 파일(상대 경로)을 `to`로 옮겨 온다. */
   take(jobId: string, path: string, to: string): Promise<void>;
   close(): Promise<void>;
@@ -176,6 +178,15 @@ export class CoreClient {
     return this.connection.link.take(id, path, to);
   }
 
+  prepare(id: string, paths: string[]): Promise<void> {
+    return this.connection?.link.prepare?.(id, paths) ?? Promise.resolve();
+  }
+
+  /** 열려 있는 통로에만 알린다 — 새로 여는 통로는 `hello`로 받는다. */
+  tell(message: ToCore): void {
+    if (this.connection !== undefined) this.post(this.connection, message);
+  }
+
   release(id: string): void {
     const connection = this.connection;
     if (connection === undefined || !connection.pending.delete(id)) return;
@@ -209,7 +220,7 @@ export class CoreClient {
     const connection = { ready, becameReady, failReady, pending: new Map(), sessions: new Set<string>() } as unknown as Connection;
     connection.link = this.options.transport({
       message: (message) => this.receive(connection, message),
-      closed: (reason) => this.drop(connection, `코어 프로세스가 끝났다(${reason})`),
+      closed: (reason, whole) => this.drop(connection, whole ? reason : `코어 프로세스가 끝났다(${reason})`),
     });
     this.connection = connection;
     connection.link.send({ type: 'hello', protocol: PROTOCOL, version: APP_VERSION, ...this.options.hello() });
@@ -221,6 +232,8 @@ export class CoreClient {
       case 'ready':
         if (message.protocol === PROTOCOL && message.version === APP_VERSION) return connection.becameReady();
         return this.drop(connection, `콘솔(${APP_VERSION})과 코어(${message.version})의 판이 다르다`);
+      case 'fatal':
+        return this.drop(connection, `코어가 끝났다: ${message.message}`);
       case 'ask':
         return void this.answer(connection, message.ask, message.request);
       case 'login_failed':

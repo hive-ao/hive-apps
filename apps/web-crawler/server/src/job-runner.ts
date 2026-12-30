@@ -85,16 +85,21 @@ export interface JobRunnerOptions {
   store: Store;
   dataDir: string;
   notify: Notifier;
-  /** 이 설정의 수집을 맡길 코어. */
-  coreFor: (config: WebCrawlerConfig) => CoreClient;
-  /** 동시에 도는 수집 수 상한. 기본 {@link DEFAULT_MAX_PARALLEL}. */
+  /** 정한 워커의 수집을 맡길 코어. */
+  coreFor: (worker: string) => CoreClient;
+  /**
+   * 설정의 `worker`로 수집이 돌 워커를 정한다. 같은 워커는 같은 글을 돌려줘야 한다. 못 정하면 던진다.
+   * 안 주면 워커를 가르지 않는다(모두 `''`).
+   */
+  placeWorker?: (worker: string | undefined) => string | Promise<string>;
+  /** 워커마다 동시에 도는 수집 수 상한. 기본 {@link DEFAULT_MAX_PARALLEL}. */
   maxParallel?: number;
   log?: (message: string) => void;
 }
 
 /**
  * 동시에 도는 수집 수의 기본 상한이다. Chrome 하나가 메모리 300~500MB를 쓰므로 일반 PC에서 부담 없는 3으로 둔다 — 설정(`CRAWLER_MAX_PARALLEL`)으로 바꾼다.
- * 같은 프로필 이름의 수집은 이 상한과 상관없이 언제나 차례로 돈다(프로필 폴더를 Chrome 둘이 못 쓴다).
+ * 같은 워커의 같은 프로필 이름 수집은 이 상한과 상관없이 언제나 차례로 돈다(프로필 폴더를 Chrome 둘이 못 쓴다).
  */
 export const DEFAULT_MAX_PARALLEL = 3;
 
@@ -136,17 +141,19 @@ function clip(value: unknown): unknown {
 
 /**
  * 수집을 **언제나 작업으로** 돈다 — 60초를 넘길 수 있어 호출자는 작업 id만 받고, 끝·실패는 알림(`notify`)으로 알린다(제출할 때 `notify: false`면 알리지 않는다).
- * 🔴 **프로필 단위로 돈다** — 같은 이름의 로그인 프로필(`browserOptions.userDataDir`)을 쓰는 작업은 차례로, 프로필 이름이 다르거나 없는(임시 프로필) 작업은 겹쳐 돈다.
- * 겹쳐 도는 수는 `maxParallel`(기본 {@link DEFAULT_MAX_PARALLEL})까지다.
+ * 🔴 **워커와 프로필 단위로 돈다** — 같은 워커에서 같은 이름의 로그인 프로필(`browserOptions.userDataDir`)을 쓰는 작업은 차례로, 그 밖은 겹쳐 돈다.
+ * 워커가 다르면 이름이 같아도 다른 프로필이다. 겹쳐 도는 수는 워커마다 `maxParallel`(기본 {@link DEFAULT_MAX_PARALLEL})까지다.
  *
  * 🔴 **기본은 휘발이다.** 결과는 메모리에 {@link VOLATILE_TTL_MS}만 두고 DB·파일에 쓰지 않으며, 받은 파일은 임시 폴더에 받아 수집이 끝나면 지운다.
  * 호출 인자 `save`나 설정 `saveResult`를 켜면 결과 파일·받은 파일을 데이터 폴더에 남기고 `resultRetentionDays`(0=영구, 생략={@link DEFAULT_RETENTION_DAYS}일)를 따른다.
  */
 export class JobRunner {
-  /** 프로필 이름 → 그 프로필의 마지막 작업. 같은 프로필의 다음 작업은 이것이 끝난 뒤에 돈다. */
+  /** 워커·프로필 → 그 프로필의 마지막 작업. 같은 프로필의 다음 작업은 이것이 끝난 뒤에 돈다. */
   private readonly chains = new Map<string, Promise<void>>();
   private readonly pending = new Set<Promise<void>>();
-  private readonly semaphore: Semaphore;
+  private readonly semaphores = new Map<string, Semaphore>();
+  /** 워커를 정하는 차례 — 늦게 정해져도 부른 순서대로 줄을 선다. */
+  private placing: Promise<unknown> = Promise.resolve();
   private readonly log: (message: string) => void;
   private readonly cancelled = new Set<string>();
   /** 코어에서 도는 작업 → 그 코어. */
@@ -154,7 +161,6 @@ export class JobRunner {
   private readonly volatile = new Map<string, { full: FullResult; summary: JobSummary; until: number }>();
 
   constructor(private readonly options: JobRunnerOptions) {
-    this.semaphore = new Semaphore(Math.max(1, options.maxParallel ?? DEFAULT_MAX_PARALLEL));
     this.log = options.log ?? ((m) => console.error(m));
     // 지난 실행이 비정상으로 끝나 남긴 임시 파일을 치운다.
     rmSync(join(options.dataDir, DATA_LAYOUT.tmp), { recursive: true, force: true });
@@ -177,17 +183,53 @@ export class JobRunner {
     };
     const persist = input.save ?? config.saveResult ?? false;
     const job = this.options.store.insertJob({ id: randomUUID(), title: config.title, configName: input.configName ?? null, persist });
-    const profile = profileName(config);
-    // 같은 프로필의 앞 작업이 끝나길 먼저 기다리고, 그다음 동시 실행 자리를 얻는다 — 기다리는 작업이 자리를 쥐지 않게.
-    const previous = profile === null ? Promise.resolve() : (this.chains.get(profile) ?? Promise.resolve());
-    const task: Promise<void> = previous.then(() => this.semaphore.run(() => this.run(job.id, config, persist, input.notify ?? true))).catch(() => undefined);
-    if (profile !== null) {
-      this.chains.set(profile, task);
-      void task.then(() => this.chains.get(profile) === task && this.chains.delete(profile));
-    }
-    this.pending.add(task);
-    void task.then(() => this.pending.delete(task));
+    const notify = input.notify ?? true;
+    this.track(
+      this.place(config.worker, (worker) => void this.enqueue(worker, job.id, config, persist, notify)),
+      (error) => this.fail(job.id, config, error, [], notify),
+    );
     return job;
+  }
+
+  /**
+   * 워커를 정해 `then`에 넘긴다 — 부른 순서대로다. 바로 정해지면 `then`도 바로 돈다.
+   * 못 정하면 거절한다.
+   */
+  place<T>(worker: string | undefined, then: (worker: string) => T): Promise<T> {
+    const placeWorker = this.options.placeWorker ?? (() => '');
+    let placed: string | Promise<string>;
+    try {
+      placed = placeWorker(worker);
+    } catch (error) {
+      return Promise.reject(error instanceof Error ? error : new Error(String(error)));
+    }
+    if (typeof placed === 'string') return Promise.resolve(then(placed));
+    placed.catch(() => undefined);
+    const ordered = this.placing.then(() => placed).then(then);
+    this.placing = ordered.catch(() => undefined);
+    return ordered;
+  }
+
+  private track(task: Promise<void>, failed: (error: unknown) => Promise<void> | void = () => undefined): void {
+    const tracked: Promise<void> = task.catch(failed).catch(() => undefined);
+    this.pending.add(tracked);
+    void tracked.then(() => this.pending.delete(tracked));
+  }
+
+  private enqueue(worker: string, id: string, config: WebCrawlerConfig, persist: boolean, notify: boolean): void {
+    const name = profileName(config);
+    const key = name === null ? null : `${worker}\0${name}`;
+    let semaphore = this.semaphores.get(worker);
+    if (semaphore === undefined) this.semaphores.set(worker, (semaphore = new Semaphore(Math.max(1, this.options.maxParallel ?? DEFAULT_MAX_PARALLEL))));
+    const slots = semaphore;
+    // 같은 프로필의 앞 작업이 끝나길 먼저 기다리고, 그다음 동시 실행 자리를 얻는다 — 기다리는 작업이 자리를 쥐지 않게.
+    const previous = key === null ? Promise.resolve() : (this.chains.get(key) ?? Promise.resolve());
+    const task: Promise<void> = previous.then(() => slots.run(() => this.run(worker, id, config, persist, notify))).catch(() => undefined);
+    if (key !== null) {
+      this.chains.set(key, task);
+      void task.then(() => this.chains.get(key) === task && this.chains.delete(key));
+    }
+    this.track(task);
   }
 
   /**
@@ -205,8 +247,8 @@ export class JobRunner {
    * 프로필을 통째로 쥔다(로그인 프로필 세션용) — 수집 큐와 같은 잠금이다. 그 프로필의 수집이 있거나 이미 쥐어져 있으면 `undefined`,
    * 쥐었으면 놓는 함수를 돌려준다. 쥐고 있는 동안 그 프로필의 수집은 놓을 때까지 기다린다.
    */
-  acquireProfile(profile: string): (() => void) | undefined {
-    const key = resolveProfileDir('', profile);
+  acquireProfile(worker: string, profile: string): (() => void) | undefined {
+    const key = `${worker}\0${resolveProfileDir('', profile)}`;
     if (this.chains.has(key)) return undefined;
     let open!: () => void;
     const held = new Promise<void>((resolve) => (open = resolve));
@@ -243,20 +285,20 @@ export class JobRunner {
     return expired.length;
   }
 
-  private async run(id: string, config: WebCrawlerConfig, persist: boolean, notify: boolean): Promise<void> {
+  private async run(worker: string, id: string, config: WebCrawlerConfig, persist: boolean, notify: boolean): Promise<void> {
     const { store, dataDir } = this.options;
     if (this.cancelled.has(id)) return;
     // 휘발이면 임시 폴더에 받고 끝에 지운다. 저장이면 데이터 폴더 아래 보존 기간 동안 둔다.
     const filesDir = join(dataDir, persist ? DATA_LAYOUT.downloads : DATA_LAYOUT.tmp, id);
     store.markRunning(id);
-    const core = this.options.coreFor(config);
+    const core = this.options.coreFor(worker);
     let observations: NavigationObservation[] = [];
     try {
       this.inCore.set(id, core);
       const done = await core.run({ type: 'crawl', id, config, profile: config.browserOptions?.userDataDir ?? null });
       if (this.cancelled.has(id)) return;
       observations = done.navigations ?? [];
-      const { results, files } = await this.receive(core, id, config, filesDir);
+      const { results, files } = await this.receive(core, id, config, done.files ?? [], filesDir);
       if (this.cancelled.has(id)) return;
       this.judge(config, withoutDownloadCells(config, results));
       await this.complete(id, config, persist, results, files, notify);
@@ -272,7 +314,9 @@ export class JobRunner {
   }
 
   /** 코어의 결과 파일과 받은 파일을 제자리로 옮기고, 상대 경로를 그 자리의 경로로 바꾼다. */
-  private async receive(core: CoreClient, id: string, config: WebCrawlerConfig, filesDir: string): Promise<{ results: CollectionResult[]; files: DownloadedFile[] }> {
+  private async receive(core: CoreClient, id: string, config: WebCrawlerConfig, written: string[], filesDir: string): Promise<{ results: CollectionResult[]; files: DownloadedFile[] }> {
+    // 앱 API 호출에는 분당 상한이 있어 한 번에 가져온다.
+    await core.prepare(id, [RESULT_FILE, ...written]);
     const resultFile = join(this.options.dataDir, DATA_LAYOUT.tmp, `${id}.result.json`);
     await core.take(id, RESULT_FILE, resultFile);
     const received = JSON.parse(readFileSync(resultFile, 'utf8')) as { results: CollectionResult[]; files: DownloadedFile[] };
@@ -323,6 +367,7 @@ export class JobRunner {
 
   /** 실패를 까닭과 함께 남기고, `notify`면 알린다. */
   private async fail(id: string, config: WebCrawlerConfig, error: unknown, observations: readonly NavigationObservation[] = [], notify = true): Promise<void> {
+    if (this.cancelled.has(id)) return;
     const message = error instanceof Error ? error.message : String(error);
     const kind: FailureKind = error instanceof CoreFailure ? error.kind : classifyFailure(error, observations);
     this.log(`수집 실패 ${id} [${kind}]: ${message}`);

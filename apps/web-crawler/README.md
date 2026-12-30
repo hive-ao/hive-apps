@@ -8,9 +8,9 @@
 hivectl app install --from github:hive-ao/hive-apps --app web-crawler --tag-prefix web-crawler-v
 ```
 
-`web-crawler-v*` 태그를 push하면 `.github/workflows/release-web-crawler.yml`이 `web-crawler-<darwin|linux|windows>-<arm64|amd64>.zip`과 `.sha256`을 그 태그 릴리스에 올린다. 묶음은 서버를 한 파일(`server.mjs`)로 번들한 것이라 node만 있으면 돌고 Chrome은 담지 않는다(`requires: ["node"]` — Chrome은 앱이 OS 표준 설치 경로에서 찾아 PATH 검사에 올리지 않는다).
+`web-crawler-v*` 태그를 push하면 `.github/workflows/release-web-crawler.yml`이 `web-crawler-<darwin|linux|windows>-<arm64|amd64>.zip`(앱)·`.core.zip`(워커에 까는 코어)과 `.sha256`을 그 태그 릴리스에 올린다. 묶음은 서버를 한 파일(`server.mjs`)로 번들한 것이라 node만 있으면 돌고 Chrome은 담지 않는다(`requires: ["node"]` — Chrome은 앱이 OS 표준 설치 경로에서 찾아 PATH 검사에 올리지 않는다).
 
-로컬에서 묶기: `./fetch-upstream.sh && pnpm install && pnpm build && node pack.mjs --skip-build` → `dist/release/`.
+로컬에서 묶기: `./fetch-upstream.sh && pnpm install && pnpm build && node pack.mjs --skip-build` → `dist/release/`. 개발 빌드를 폴더로 설치하면 `dist/hive-app/`의 `core/<os>-<arch>/`가 코어로 쓰인다.
 
 분석 워커를 하이브 세션으로 돌리려면 `pnpm exec autocast-extract-hive worker run`(`extract/`).
 
@@ -63,18 +63,18 @@ node server/dist/main.js mcp --with-http  # stdio MCP + HTTP (하이브 앱이 �
 **저장된 설정으로 수집(`saved`)과 저장 전 시험 수집(`try`)은 다른 동작이다.**
 
 - `try` — 설정 본문을 지금 돌려 결과를 바로 돌려준다. 아무것도 저장하지 않고 상한(후속 쪽 2·행 50·60초)이 걸린다.
-- `saved` — 저장된 설정 **이름** + 주소 인자(`args`)·검색어(`query`, 주소 템플릿의 `${query}`)로 수집한다. 60초를 넘길 수 있어 **언제나 작업**으로 돈다 — 작업 id를 바로 돌려주고, 끝·실패는 하이브 알림으로 가며, 결과는 따로 읽는다. 작업은 **프로필 단위로** 돈다 — 같은 로그인 프로필 이름(`browserOptions.userDataDir`)은 차례로, 이름이 다르거나 없는(임시 프로필) 작업은 겹쳐 돈다(아래 「동시 수집」).
+- `saved` — 저장된 설정 **이름** + 주소 인자(`args`)·검색어(`query`, 주소 템플릿의 `${query}`)로 수집한다. 60초를 넘길 수 있어 **언제나 작업**으로 돈다 — 작업 id를 바로 돌려주고, 끝·실패는 하이브 알림으로 가며, 결과는 따로 읽는다. 작업은 **프로필 단위로** 돈다 — 같은 워커의 같은 로그인 프로필 이름(`browserOptions.userDataDir`)은 차례로, 이름이 다르거나 없는(임시 프로필) 작업은 겹쳐 돈다(아래 「동시 수집」).
 - 설정 찾기 — 주소(`url`)·호스트(`host`)·낱말(`word`)로 저장된 설정을 찾는다. 모델을 부르지 않는다. 주소가 설정의 주소 템플릿에 맞으면 3점, 같은 호스트 2점, 낱말이 이름·제목·주소에 있으면 1점이고 높은 순이다. 맞는 것이 없으면 「없음」.
 
 ### 동시 수집 — 프로필 단위 큐
 
-- 같은 프로필 이름의 수집은 **언제나 차례로** 돈다(Chrome 둘이 한 프로필 폴더를 못 쓴다). 프로필 이름이 다르거나 **이름이 없는(임시 프로필) 수집은 겹쳐** 돈다 — 이름이 없으면 빈 임시 프로필로 뜨므로 로그인은 남지 않는다. 로그인을 지킬 설정은 프로필 이름을 준다.
-- 겹쳐 도는 수의 상한은 `CRAWLER_MAX_PARALLEL`이다. **기본 3** — Chrome 하나가 메모리 300~500MB를 쓰므로 일반 PC에서 부담 없는 값이다(근거: 추정, 기기에 맞게 조정).
+- 같은 워커에서 같은 프로필 이름의 수집은 **언제나 차례로** 돈다(Chrome 둘이 한 프로필 폴더를 못 쓴다). 프로필 이름이 다르거나 **이름이 없는(임시 프로필) 수집은 겹쳐** 돈다 — 이름이 없으면 빈 임시 프로필로 뜨므로 로그인은 남지 않는다. 로그인을 지킬 설정은 프로필 이름을 준다.
+- 겹쳐 도는 수의 상한은 워커마다 `CRAWLER_MAX_PARALLEL`이다. **기본 3** — Chrome 하나가 메모리 300~500MB를 쓰므로 일반 PC에서 부담 없는 값이다(근거: 추정, 기기에 맞게 조정).
 
 ### 프로세스 둘 — 콘솔과 코어
 
-- 서버(콘솔, `server.mjs`)는 화면·설정·기록·결과·알림·키를 맡고, 페이지를 열고 뽑고 내려받는 일과 로그인 프로필 세션은 **코어 프로세스**(`core.mjs`)가 한다. 코어는 할 일이 있을 때만 뜨고, 도는 수집과 열린 프로필 세션이 없어지면 끝난다.
-- 설정에 `worker`가 있는 수집(그 PC의 Chrome 빌리기)은 콘솔 프로세스 안에서 돈다.
+- 서버(콘솔, `server.mjs`)는 화면·설정·기록·결과·알림·키를 맡고, 페이지를 열고 뽑고 내려받는 일과 로그인 프로필 세션은 **코어 프로세스**(`core.mjs`)가 한다. 코어는 워커마다 하나이고, 할 일이 있을 때만 뜨며, 도는 수집과 열린 프로필 세션이 없어지면 끝난다.
+- 하이브 앱으로 돌면 코어는 고른 워커에서 뜬다(아래 「워커와 권한」). 하이브 밖에서는 같은 PC의 자식 프로세스다.
 - 작업을 취소하면 그 수집의 Chrome을 바로 닫는다. 코어가 죽으면 맡긴 작업은 까닭과 함께 실패하고 열린 프로필 세션은 닫히며, 다음 수집은 새 코어로 돈다.
 
 ### 까닭 있는 실패 · 값 꼴 검사
@@ -92,7 +92,14 @@ node server/dist/main.js mcp --with-http  # stdio MCP + HTTP (하이브 앱이 �
 
 🔴 **0행·꼴 어긋남은 성공이 아니다.** 꼴 검사는 설정의 `collectionConfigs[].valueShapes`(칸별 종류 text·number·date·url, 글자 수 범위, 빈 값 비율 상한)를 수집마다 대조한다. 값은 **설정을 만들 때 본 견본 행**에서 뽑는다 — 시험 수집(`try_collect`) 응답의 `suggestedValueShapes`를 설정에 넣어 저장한다. 꼴 검사는 기본 켬이고 설정 `shapeCheck: false`로 끈다(0행 실패는 끌 수 없다). 설정의 `timeout`(기본 30000)·`maxConcurrency`(기본 1)는 생략해도 서버가 채운다. `paginationSpec`은 `source.type` BROWSER에서만 쓴다. 값의 30%를 넘게 어긋나야 실패다.
 
-🔴 **어느 PC의 Chrome으로 돌지**는 설정 `worker`(하이브 워커 id)로 정한다. 비우면 앱이 도는 PC(메인)에서 지금처럼 Chrome을 띄운다. 값이 있으면 `HIVE_APP_API`의 `chrome.borrow`로 그 PC의 Chrome을 빌려 `puppeteer.connect`로 붙고, 끝나면 연결만 끊은 뒤 `chrome.return`한다(Chrome을 끄는 것은 하이브 몫). 설정·결과·받은 파일은 `worker`와 무관하게 앱 데이터 폴더에 남고, 프로필 폴더는 그 PC 경로라 이쪽에서 만들지 않는다(하이브가 띄울 때 정한다). 워커 끊김·Chrome 없음은 하이브가 준 문구 그대로 작업 실패 사유가 되고, 몰래 메인으로 옮겨 돌지 않는다. `HIVE_APP_API`가 없으면 `worker`가 있는 수집은 실패한다.
+### 워커와 권한
+
+- 수집할 PC는 설정 `worker`(하이브 워커 id나 이름)로 정한다. 비우면 하이브에 정해 둔 이 앱의 기본 워커, 안 정했으면 메인이다. 프로필 동작(`profile_open`·`profile_list`)도 `worker`를 받는다.
+- 서브 워커에는 코어를 먼저 깐다: `hivectl app core install web-crawler --worker <이름>`. 그 PC에 node와 Chrome이 있어야 한다. 로그인 프로필은 워커마다 따로라 새 워커에서는 다시 로그인한다.
+- 코어가 없거나 꺼졌거나 판이 다른 워커를 고른 수집은 그 까닭으로 실패하고 다른 워커로 옮기지 않는다. 링크가 잠깐 끊기면 이어서 돌고, 통로가 닫히면 실패한다(스스로 다시 돌리지 않는다).
+- 설정·결과·받은 파일은 어느 워커든 앱 데이터 폴더에 남는다.
+- 코어의 환경은 하이브가 정한다 — 앱에 준 `CRAWLER_CHROME_PATH`·`CRAWLER_PROFILE_IDLE_MINUTES`는 코어에 닿지 않아 Chrome은 OS 표준 설치 경로에서 찾고, 프로필은 10분 안 쓰면 닫는다. 리눅스 워커의 코어에는 `DISPLAY`가 없어 `headed`로 열 수 없다.
+- 앱 권한은 `notify`·`keys.read`·`keys.request`·`core`다.
 
 ### 사람 브라우저 길
 
@@ -156,8 +163,8 @@ node server/dist/main.js mcp --with-http  # stdio MCP + HTTP (하이브 앱이 �
 | `result_page {job_id, offset, limit≤200}` | 읽기 | 행을 쪽으로 읽는다. 설정이 `captureFormState: true`면 화면의 조회 조건 `form_state[]`도 낸다 |
 | `job_cancel {job_id}` | 읽기 | 끝나지 않은 작업 취소(도는 작업은 결과를 버린다) |
 | `extract_script`·`submit_extraction` | 읽기 | 사람 브라우저 길 |
-| `profile_list {}` | 읽기 | 프로필 이름·크기 |
-| `profile_open {profile, url?, headed?}` | **쓰기** | 로그인 프로필 브라우저를 연다 → `{profile_session_id}` |
+| `profile_list {worker?}` | 읽기 | 프로필 이름·크기 |
+| `profile_open {profile, url?, headed?, worker?}` | **쓰기** | 로그인 프로필 브라우저를 연다 → `{profile_session_id}` |
 | `profile_act {profile_session_id, act, …}` | **쓰기** | `click`·`type`·`key`·`goto`·`read` 한 걸음 |
 | `profile_close {profile_session_id}` | **쓰기** | 닫는다 — 닫아야 로그인이 프로필에 남는다 |
 

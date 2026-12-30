@@ -33,6 +33,14 @@ const el=(tag,text,cls)=>{const e=document.createElement(tag);if(text!==undefine
 const j=async(path,init)=>{const r=await fetch(path,init);const b=await r.json().catch(()=>({}));if(!r.ok)throw new Error(b.message||b.error||('HTTP '+r.status));return b};
 const when=(t)=>t?new Date(t).toLocaleString():'-';
 function table(headers,rows){const t=el('table');const h=el('tr');headers.forEach((x)=>h.append(el('th',x)));t.append(h);rows.forEach((r)=>{const tr=el('tr');r.forEach((c)=>tr.append(el('td',c)));t.append(tr)});return t}
+function whyNot(x){
+  if(!x.connected)return '꺼짐';
+  if(x.core==='none')return '코어 없음';
+  if(x.core==='outdated')return '코어 판 다름';
+  if(x.core==='installing')return '코어 설치 중';
+  if(x.core==='failed')return '코어 설치 실패'+(x.coreError?': '+x.coreError:'');
+  return x.chromeKnown&&!x.hasChrome?'Chrome 없음':'';
+}
 function failureText(f){return f?f.kind+' — '+f.message+(f.hint?' ('+f.hint+')':''):''}
 async function loadList(){
   const box=$('list');box.replaceChildren(el('p','불러오는 중…','mut'));
@@ -64,22 +72,26 @@ async function openConfig(name){
     w.append(el('h2','최근 결과'));
     w.append(d.lastResult?el('div'):el('p','아직 성공한 수집이 없다.','mut'));
     if(d.lastResult){const r=resultView(d.lastResult.summary);r.prepend(el('p',when(d.lastResult.finishedAt),'mut'));w.lastChild.replaceWith(r)}
-    w.append(el('h2','수집 PC'),el('p','Chrome이 도는 PC(하이브 워커). 비우면 하이브 서버(메인 워커)의 Chrome으로 돈다. 설정·결과·받은 파일은 어느 PC든 하이브 서버에 남는다.','mut'));
+    w.append(el('h2','수집 PC'),el('p','수집하는 PC(하이브 워커). 그 PC에 깔린 웹수집기 코어가 그 PC의 Chrome으로 돈다. 비우면 기본 워커다. 설정·결과·받은 파일은 어느 PC든 하이브 서버에 남는다.','mut'));
     let workers=null;try{workers=(await j('ui/workers')).workers}catch(e){workers=null}
     const pc=workers?el('select'):el('input');
     if(workers){
-      pc.append(new Option('메인 워커(비움)',''));
+      const def=workers.find((x)=>x.default);
+      const blank=def&&!def.main?'기본 워커(비움) — '+def.name:'메인 워커(비움)';
+      pc.append(new Option(blank+(def&&whyNot(def)?' — '+whyNot(def):''),''));
       let known=false;
-      workers.filter((x)=>!x.main).forEach((x)=>{
-        const why=!x.connected?'끊김':(x.chromeKnown&&!x.hasChrome?'Chrome 없음':'');
+      workers.filter((x)=>!x.main||(def&&!def.main)).forEach((x)=>{
+        const why=whyNot(x);
         const o=new Option(x.name+(why?' — '+why:''),x.id);o.disabled=why!=='';pc.append(o);
         if(c.worker===x.id||c.worker===x.name)known=true;
       });
+      const main=workers.find((x)=>x.main);
       // 저장된 값이 목록에 없으면(이름으로 저장됨·사라진 PC) 그대로 보이게 둔다.
-      if(c.worker&&!known){pc.append(new Option(c.worker+' (목록에 없음)',c.worker))}
+      if(c.worker&&!known&&!(main&&(c.worker===main.id||c.worker===main.name))){pc.append(new Option(c.worker+' (목록에 없음)',c.worker))}
+      else if(c.worker&&!known){pc.append(new Option(main.name,main.id))}
       const hit=[...pc.options].find((o)=>o.value===c.worker)||[...pc.options].find((o)=>o.text.split(' — ')[0]===c.worker);
       pc.value=hit?hit.value:'';
-    }else{pc.value=c.worker||'';pc.placeholder='비우면 메인 워커'}
+    }else{pc.value=c.worker||'';pc.placeholder='비우면 기본 워커'}
     const pcSave=el('button','저장');const pcMsg=el('span',undefined,'mut');
     pcSave.onclick=async()=>{pcSave.disabled=true;try{await j('ui/configs/'+encodeURIComponent(name)+'/worker',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({worker:pc.value})});pcMsg.className='ok';pcMsg.textContent=' 저장했다';c.worker=pc.value.trim()||undefined}catch(e){pcMsg.className='err';pcMsg.textContent=' '+e.message}pcSave.disabled=false};
     w.append(pc,' ',pcSave,pcMsg);

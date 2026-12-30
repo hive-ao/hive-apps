@@ -2,6 +2,7 @@
 /**
  * 하이브 「앱 묶음」을 만든다 — 콘솔(`server.mjs`)과 코어(`core.mjs`)를 node만으로 도는 파일로 번들하고 hive-app.json과 함께
  * `dist/release/web-crawler-<os>-<arch>.zip`(+ `.sha256`)로 묶는다. 맥·리눅스·윈도우 어디서나 돈다.
+ * 워커에 까는 코어는 `web-crawler-<os>-<arch>.core.zip`(+ `.sha256`)이고, 폴더 설치(개발 빌드)용 `core/<os>-<arch>/`도 만든다.
  *
  * 사용법: node pack.mjs [--version 1.2.3] [--skip-build]
  *   버전 우선순위: --version → 환경 변수 RELEASE_VERSION → GITHUB_REF_NAME(태그 `web-crawler-v1.2.3`) → hive-app.json.
@@ -144,16 +145,25 @@ async function main() {
   ];
   writeFileSync(join(stageDir, 'hive-app.json'), files[0].data);
 
-  const zip = makeZip(files);
-  const sha = createHash('sha256').update(zip).digest('hex');
+  const core = files.filter((file) => file.name === 'core.mjs');
+  const zips = [
+    { suffix: '.zip', data: makeZip(files) },
+    { suffix: '.core.zip', data: makeZip(core) },
+  ];
   for (const os of OSES) {
     for (const arch of ARCHES) {
-      const asset = `${manifest.id}-${os}-${arch}.zip`;
-      writeFileSync(join(outDir, asset), zip);
-      writeFileSync(join(outDir, `${asset}.sha256`), `${sha}  ${asset}\n`);
+      for (const { suffix, data } of zips) {
+        const asset = `${manifest.id}-${os}-${arch}${suffix}`;
+        writeFileSync(join(outDir, asset), data);
+        writeFileSync(join(outDir, `${asset}.sha256`), `${createHash('sha256').update(data).digest('hex')}  ${asset}\n`);
+      }
+      const folder = join(stageDir, 'core', `${os}-${arch}`);
+      mkdirSync(folder, { recursive: true });
+      for (const { name, data } of core) writeFileSync(join(folder, name), data);
     }
   }
-  console.log(`묶음 ${OSES.length * ARCHES.length}개를 만들었다 (version ${version}, ${(zip.length / 1048576).toFixed(1)} MiB): ${outDir}`);
+  const size = (data) => `${(data.length / 1048576).toFixed(1)} MiB`;
+  console.log(`묶음 ${OSES.length * ARCHES.length * zips.length}개를 만들었다 (version ${version}, 앱 ${size(zips[0].data)} · 코어 ${size(zips[1].data)}): ${outDir}`);
 }
 
 main().catch((e) => {

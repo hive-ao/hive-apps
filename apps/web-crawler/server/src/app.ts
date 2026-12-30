@@ -3,13 +3,14 @@
  * @since 2026-12-08
  */
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { existsSync, readFileSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
 import { SecretError, type BrowserLauncher, type SecretResolver } from '@autocast/browser';
-import { OutboundPauseStore, type OutboundPauseReason } from '@autocast/crawler-kit';
 import { applyArgsToUrl, buildExtractionScript, HumanBrowserPayloadError, inferValueShapesFromTable, webCrawlerConfigRequestSchema, type CollectionResult, type PreviewResult, type LoginKeyProvider, type NavigationObservation, type WebCrawlerConfig } from '@autocast/web-crawler';
-import { RESULT_FILE, type AskRequest, type FromCore } from './core/protocol.js';
-import { childProcessCore, CoreClient, CoreFailure, inProcessCore, type CoreClientOptions, type CoreTransport } from './core-transport.js';
+import { RESULT_FILE, type AskRequest } from './core/protocol.js';
+import { createHiveCore, type HiveCore, type HiveWorker } from './hive-core.js';
+import { keepPause } from './core/pauses.js';
+import { childProcessCore, CoreClient, CoreFailure, inProcessCore, type CoreTransport } from './core-transport.js';
 import { applyDataDirEnv, DATA_LAYOUT, resolveDataDir } from './data-dir.js';
 import { clipCell, DEFAULT_MAX_PARALLEL, HEAD_ROWS, JobRunner, type CrawlExecutor, type FullResult, type JobSummary } from './job-runner.js';
 import { findConfigs, type ConfigMatch } from './config-find.js';
@@ -17,7 +18,6 @@ import { CrawlFailure, InputError } from './errors.js';
 import { classifyFailure, FAILURE_HINTS, judgeResults, ShapeMismatchError } from './failure.js';
 import { assertProfileName, noProfileSession, profileBusy, type ProfileAct, type ProfileSessions } from './profile-sessions.js';
 import { createHiveKeysTransport, HiveLoginKeys } from './hive-keys.js';
-import { createHiveChromeTransport, HiveChromeLauncher, type HiveChromeTransport, type HiveWorker } from './hive-chrome.js';
 import { createNotifier, type Notifier } from './notify.js';
 import { Store, type JobRecord } from './store.js';
 
@@ -40,15 +40,6 @@ export class PrefixedEnvSecretResolver implements SecretResolver {
 
 const readIfAny = (path: string | undefined): string | null => (path && existsSync(path) ? readFileSync(path, 'utf8') : null);
 
-/** 코어가 알린 멈춘 사이트를 원본 파일에 합친다 — 호스트마다 더 늦은 시각을 남긴다. */
-function keepPause(file: string | undefined, event: Extract<FromCore, { type: 'paused' }>): void {
-  if (!file) return;
-  mkdirSync(dirname(file), { recursive: true });
-  const store = new OutboundPauseStore(file);
-  if ((store.read()[event.host]?.until ?? 0) >= event.until) return;
-  store.set(event.host, { until: event.until, reason: event.reason as OutboundPauseReason, ...(event.detail === undefined ? {} : { detail: event.detail }) });
-}
-
 /** `CRAWLER_MAX_PARALLEL` 값을 읽는다 — 양의 정수만 받고 아니면 기본값이다. */
 function parseMaxParallel(raw: string | undefined): number {
   const n = Number(raw);
@@ -59,6 +50,8 @@ function parseMaxParallel(raw: string | undefined): number {
 function assertNotify(notify: unknown): void {
   if (notify !== undefined && typeof notify !== 'boolean') throw new InputError('notify는 true나 false여야 한다');
 }
+
+const WORKERS_CACHE_MS = 10_000;
 
 /** 설정이 안 적으면 쓰는 값 — 수집기는 둘 다 없어도 돈다. 설정이 짧아지도록 파싱 전에 채운다(`config_schema`도 필수로 적지 않는다). */
 export const CONFIG_DEFAULTS = { timeout: 30000, maxConcurrency: 1 } as const;
@@ -127,8 +120,8 @@ export interface AppOptions {
   execute?: CrawlExecutor;
   /** 로그인 키 공급자. 기본은 하이브 키 관리(`HIVE_APP_API`)에서 읽는 {@link HiveLoginKeys}(시험이 바꿔 끼운다). */
   loginKeys?: LoginKeyProvider;
-  /** 다른 PC의 Chrome을 빌리는 쪽. 기본은 하이브 앱 API(`HIVE_APP_API`)의 `chrome.borrow`(시험이 바꿔 끼운다). */
-  chrome?: HiveChromeTransport;
+  /** 고른 워커에 코어를 띄우는 쪽. 기본은 `coreEntry`를 줬을 때의 하이브 앱 API(`HIVE_APP_API`)다(시험이 바꿔 끼운다). */
+  hive?: HiveCore;
   /** 동시에 도는 수집 수 상한. 기본은 환경 변수 `CRAWLER_MAX_PARALLEL`, 없으면 3. */
   maxParallel?: number;
   /** 로그인 프로필 세션이 브라우저를 띄우는 방법. 기본은 Puppeteer(시험에서 바꿔 끼운다). */
@@ -138,7 +131,7 @@ export interface AppOptions {
   /** 프로필 세션의 요청마다 주소를 거르는 판정. 기본은 `isSafeCrawlUrl`(시험이 바꿔 끼운다). */
   profileIsSafe?: (url: string) => Promise<boolean>;
   log?: (message: string) => void;
-  /** 코어 진입점 파일. 주면 코어를 자식 프로세스로 띄우고, 없으면 이 프로세스 안에서 돈다(시험). */
+  /** 하이브 밖에서 쓸 코어 진입점 파일. 주면 코어를 자식 프로세스로 띄우고, 없으면 이 프로세스 안에서 돈다(시험). */
   coreEntry?: string;
 }
 
@@ -146,28 +139,29 @@ export interface AppOptions {
  * 프로필 세션의 콘솔 쪽 — 브라우저는 코어가 쥐고, 같은 프로필의 수집을 기다리게 하는 잠금은 여기서 쥔다.
  */
 class ConsoleProfiles {
-  private readonly releases = new Map<string, () => void>();
+  private readonly sessions = new Map<string, { core: CoreClient; release: () => void }>();
   /** 여는 답보다 닫힘이 먼저 온 세션. */
   private readonly closedEarly = new Set<string>();
 
   constructor(
-    private readonly core: () => CoreClient,
-    private readonly acquire: (profile: string) => (() => void) | undefined,
+    /** `worker`를 정해 그 코어와 프로필 잠금을 잡는다. 이미 쓰는 중이면 잠금이 `undefined`다. */
+    private readonly acquire: (worker: string | undefined, profile: string) => Promise<{ core: CoreClient; release: (() => void) | undefined }>,
   ) {}
 
   /** 열려 있는 세션 수(시험·진단용). */
   get size(): number {
-    return this.releases.size;
+    return this.sessions.size;
   }
 
-  async open(input: { profile: string; url?: string; headed?: boolean }): ReturnType<ProfileSessions['open']> {
-    assertProfileName(input.profile);
-    const release = this.acquire(input.profile);
-    if (release === undefined) throw profileBusy(input.profile);
+  async open(input: { profile: string; url?: string; headed?: boolean; worker?: string }): ReturnType<ProfileSessions['open']> {
+    const { worker, ...request } = input;
+    assertProfileName(request.profile);
+    const { core, release } = await this.acquire(worker, request.profile);
+    if (release === undefined) throw profileBusy(request.profile);
     try {
-      const opened = await this.send<Awaited<ReturnType<ProfileSessions['open']>>>({ type: 'profile_open', id: randomUUID(), ...input });
+      const opened = await this.send<Awaited<ReturnType<ProfileSessions['open']>>>(core, { type: 'profile_open', id: randomUUID(), ...request });
       if (this.closedEarly.delete(opened.profile_session_id)) release();
-      else this.releases.set(opened.profile_session_id, release);
+      else this.sessions.set(opened.profile_session_id, { core, release });
       return opened;
     } catch (error) {
       release();
@@ -176,28 +170,31 @@ class ConsoleProfiles {
   }
 
   async act(sessionId: string, act: ProfileAct): Promise<Record<string, unknown>> {
-    if (!this.releases.has(sessionId)) throw noProfileSession(sessionId);
-    return this.send({ type: 'profile_act', id: randomUUID(), profile_session_id: sessionId, act });
+    return this.send(this.coreOf(sessionId), { type: 'profile_act', id: randomUUID(), profile_session_id: sessionId, act });
   }
 
   async close(sessionId: string): ReturnType<ProfileSessions['close']> {
-    if (!this.releases.has(sessionId)) throw noProfileSession(sessionId);
-    return this.send({ type: 'profile_close', id: randomUUID(), profile_session_id: sessionId });
+    return this.send(this.coreOf(sessionId), { type: 'profile_close', id: randomUUID(), profile_session_id: sessionId });
   }
 
   async closeAll(): Promise<void> {
-    await Promise.allSettled([...this.releases.keys()].map((id) => this.close(id)));
+    await Promise.allSettled([...this.sessions.keys()].map((id) => this.close(id)));
   }
 
   closed(sessionId: string): void {
-    const release = this.releases.get(sessionId);
-    if (release === undefined) return void this.closedEarly.add(sessionId);
-    this.releases.delete(sessionId);
-    release();
+    const session = this.sessions.get(sessionId);
+    if (session === undefined) return void this.closedEarly.add(sessionId);
+    this.sessions.delete(sessionId);
+    session.release();
   }
 
-  private async send<T>(request: Parameters<CoreClient['run']>[0]): Promise<T> {
-    const core = this.core();
+  private coreOf(sessionId: string): CoreClient {
+    const session = this.sessions.get(sessionId);
+    if (session === undefined) throw noProfileSession(sessionId);
+    return session.core;
+  }
+
+  private async send<T>(core: CoreClient, request: Parameters<CoreClient['run']>[0]): Promise<T> {
     try {
       return (await core.run(request)).value as T;
     } finally {
@@ -212,11 +209,13 @@ export class App {
   readonly store: Store;
   readonly runner: JobRunner;
   readonly profiles: ConsoleProfiles;
-  private readonly core: CoreClient;
-  /** 빌린 Chrome으로 도는 수집(설정의 `worker`)은 언제나 이 프로세스 안 코어다. */
-  private readonly localCore: CoreClient;
+  /** 워커 → 그 워커의 코어. 하이브 앱 API를 안 쓰면 `''` 하나다. */
+  private readonly cores = new Map<string, CoreClient>();
+  private readonly newCore: (worker: string) => CoreClient;
   private readonly loginKeys: LoginKeyProvider;
-  private readonly chrome: HiveChromeTransport | undefined;
+  private readonly hive: HiveCore | undefined;
+  /** 잠깐 묵혀 쓰는 워커 목록 — 수집마다 부르면 앱 API의 분당 상한을 먹는다. */
+  private workers: { at: number; list: Promise<HiveWorker[]> } | undefined;
 
   constructor(options: AppOptions = {}) {
     const env = options.env ?? process.env;
@@ -224,48 +223,91 @@ export class App {
     applyDataDirEnv(env, this.dataDir);
     this.store = new Store(join(this.dataDir, DATA_LAYOUT.db));
     this.loginKeys = options.loginKeys ?? new HiveLoginKeys(this.dataDir, createHiveKeysTransport(env, options.log), Date.now, options.notify ?? createNotifier(env, options.log));
-    const chrome = options.chrome ?? createHiveChromeTransport(env, options.log);
-    this.chrome = chrome;
+    this.hive = options.hive ?? (options.coreEntry === undefined ? undefined : createHiveCore(env, options.log));
     const resolver = new PrefixedEnvSecretResolver(env);
     const log = options.log ?? ((m: string) => console.error(m));
-    const clientOptions = (transport: CoreTransport): CoreClientOptions => ({
-      transport,
-      hello: () => ({
-        allowPrivateNetwork: /^(1|true)$/i.test(env.AUTOCAST_CRAWLER_ALLOW_PRIVATE_NETWORK?.trim() ?? ''),
-        outbound: { pauses: readIfAny(env.AUTOCAST_OUTBOUND_PAUSES_FILE), hosts: readIfAny(env.AUTOCAST_OUTBOUND_HOSTS_FILE) },
-      }),
-      answer: (request) => this.answer(request, resolver),
-      loginFailed: (fingerprint) => this.loginKeys.reportFailure(fingerprint),
-      paused: (event) => keepPause(env.AUTOCAST_OUTBOUND_PAUSES_FILE, event),
-      profileClosed: (sessionId) => this.profiles.closed(sessionId),
-    });
-    this.localCore = new CoreClient(
-      clientOptions(
-        inProcessCore({
-          dataDir: this.dataDir,
-          env,
-          log,
-          launcherFor: (config) => this.borrowedLauncher(config),
-          ...(options.execute === undefined ? {} : { execute: options.execute }),
-          ...(options.launcher === undefined ? {} : { launcher: options.launcher }),
-          ...(options.profileIsSafe === undefined ? {} : { profileIsSafe: options.profileIsSafe }),
-          ...(options.profileIdleMs === undefined ? {} : { profileIdleMs: options.profileIdleMs }),
+    const client = (transport: CoreTransport): CoreClient => {
+      const core: CoreClient = new CoreClient({
+        transport,
+        hello: () => ({
+          allowPrivateNetwork: /^(1|true)$/i.test(env.AUTOCAST_CRAWLER_ALLOW_PRIVATE_NETWORK?.trim() ?? ''),
+          outbound: { pauses: readIfAny(env.AUTOCAST_OUTBOUND_PAUSES_FILE), hosts: readIfAny(env.AUTOCAST_OUTBOUND_HOSTS_FILE) },
         }),
-      ),
-    );
-    this.core = options.coreEntry === undefined ? this.localCore : new CoreClient(clientOptions(childProcessCore({ entry: options.coreEntry, dataDir: this.dataDir, env })));
+        answer: (request) => this.answer(request, resolver),
+        loginFailed: (fingerprint) => this.loginKeys.reportFailure(fingerprint),
+        paused: (event) => {
+          keepPause(env.AUTOCAST_OUTBOUND_PAUSES_FILE, event);
+          for (const other of this.cores.values()) if (other !== core) other.tell(event);
+        },
+        profileClosed: (sessionId) => this.profiles.closed(sessionId),
+      });
+      return core;
+    };
+    if (this.hive !== undefined) {
+      const hive = this.hive;
+      this.newCore = (worker) => client(hive.transport(worker));
+    } else {
+      const transport =
+        options.coreEntry === undefined
+          ? inProcessCore({
+              dataDir: this.dataDir,
+              env,
+              log,
+              ...(options.execute === undefined ? {} : { execute: options.execute }),
+              ...(options.launcher === undefined ? {} : { launcher: options.launcher }),
+              ...(options.profileIsSafe === undefined ? {} : { profileIsSafe: options.profileIsSafe }),
+              ...(options.profileIdleMs === undefined ? {} : { profileIdleMs: options.profileIdleMs }),
+            })
+          : childProcessCore({ entry: options.coreEntry, dataDir: this.dataDir, env });
+      this.newCore = () => client(transport);
+    }
     this.runner = new JobRunner({
       store: this.store,
       dataDir: this.dataDir,
       notify: options.notify ?? createNotifier(env, options.log),
-      coreFor: (config) => (config.worker === undefined ? this.core : this.localCore),
+      coreFor: (worker) => this.coreFor(worker),
+      placeWorker: (worker) => this.placeWorker(worker),
       maxParallel: options.maxParallel ?? parseMaxParallel(env.CRAWLER_MAX_PARALLEL),
       log,
     });
-    this.profiles = new ConsoleProfiles(
-      () => this.core,
-      (profile) => this.runner.acquireProfile(profile),
+    this.profiles = new ConsoleProfiles((worker, profile) =>
+      this.runner.place(worker, (placed) => ({ core: this.coreFor(placed), release: this.runner.acquireProfile(placed, profile) })),
     );
+  }
+
+  private coreFor(worker: string): CoreClient {
+    let core = this.cores.get(worker);
+    if (core === undefined) this.cores.set(worker, (core = this.newCore(worker)));
+    return core;
+  }
+
+  /**
+   * 일이 돌 워커를 정한다 — `worker`(id나 이름) → 하이브에 정해 둔 이 앱의 기본 워커 → 메인.
+   * 🔴 하이브 앱 API가 없으면 이 PC뿐이라, `worker`를 고른 일은 던진다(몰래 이 PC에서 돌지 않는다).
+   */
+  private placeWorker(worker: string | undefined): string | Promise<string> {
+    if (this.hive === undefined) {
+      if (worker !== undefined) throw new Error(`워커 ${worker}에서 돌릴 하이브 앱 API가 없다(HIVE_APP_API) — 하이브 앱으로 띄워야 PC를 고를 수 있다`);
+      return '';
+    }
+    return this.hiveWorkers().then((list) => {
+      // 목록에 없는 값은 그대로 넘긴다 — 하이브가 까닭을 낸다.
+      if (worker !== undefined) return (list.find((w) => w.id === worker) ?? list.find((w) => w.name === worker))?.id ?? worker;
+      const chosen = list.find((w) => w.default) ?? list.find((w) => w.main);
+      if (chosen === undefined) throw new Error('하이브의 워커 목록에 메인 워커가 없다');
+      return chosen.id;
+    });
+  }
+
+  private hiveWorkers(): Promise<HiveWorker[]> {
+    if (this.workers === undefined || Date.now() - this.workers.at > WORKERS_CACHE_MS) {
+      const list = this.hive!.listWorkers().catch((error: unknown) => {
+        this.workers = undefined;
+        throw new Error(`워커 목록을 못 받았다: ${error instanceof Error ? error.message : String(error)}`);
+      });
+      this.workers = { at: Date.now(), list };
+    }
+    return this.workers.list;
   }
 
   /** 코어의 `ask`에 답한다. 🔴 값은 돌려줄 뿐 어디에도 남기지 않는다. */
@@ -278,13 +320,6 @@ export class App {
       case 'secret':
         return resolver.resolve(request.name, request.target);
     }
-  }
-
-  /** 설정이 PC를 골랐으면 그 PC의 Chrome을 빌려 붙는 launcher를, 아니면 undefined(지금 길 그대로)를 돌려준다. */
-  private borrowedLauncher(config: WebCrawlerConfig): BrowserLauncher | undefined {
-    if (config.worker === undefined) return undefined;
-    if (this.chrome === undefined) throw new Error(`워커 ${config.worker}의 Chrome을 빌릴 하이브 앱 API가 없다(HIVE_APP_API) — 하이브 앱으로 띄워야 PC를 고를 수 있다`);
-    return new HiveChromeLauncher(this.chrome, config.worker, undefined, Boolean(config.browserOptions?.userDataDir));
   }
 
   /** 설정을 검사해 이름으로 저장한다. 모양이 틀리면 {@link InputError}. */
@@ -374,19 +409,21 @@ export class App {
     };
   }
 
-  /** 시험 수집을 코어에 맡기고 결과 파일을 받는다. */
+  /** 시험 수집을 설정의 워커의 코어에 맡기고 결과 파일을 받는다. */
   private async preview(config: WebCrawlerConfig, args: Record<string, unknown> | undefined): Promise<{ preview: PreviewResult; raw: CollectionResult[] }> {
     const id = randomUUID();
     const resultFile = join(this.dataDir, DATA_LAYOUT.tmp, `${id}.result.json`);
+    let core: CoreClient | undefined;
     try {
-      await this.core.run({ type: 'try', id, config, profile: 'try', ...(args === undefined ? {} : { args }) });
-      await this.core.take(id, RESULT_FILE, resultFile);
+      core = await this.runner.place(config.worker, (worker) => this.coreFor(worker));
+      await core.run({ type: 'try', id, config, profile: 'try', ...(args === undefined ? {} : { args }) });
+      await core.take(id, RESULT_FILE, resultFile);
       return JSON.parse(readFileSync(resultFile, 'utf8')) as { preview: PreviewResult; raw: CollectionResult[] };
     } catch (error) {
       const failure = error instanceof CoreFailure ? error : undefined;
       throw new CrawlFailure(error instanceof Error ? error.message : String(error), failure?.kind ?? classifyFailure(error), failure?.hint);
     } finally {
-      this.core.release(id);
+      core?.release(id);
       rmSync(resultFile, { force: true });
     }
   }
@@ -441,7 +478,7 @@ export class App {
   }
 
   /** 로그인 프로필 브라우저를 연다. 수집이 그 프로필을 쓰는 중이면 `app_busy`. */
-  profileOpen(input: { profile: string; url?: string; headed?: boolean }): ReturnType<ProfileSessions['open']> {
+  profileOpen(input: { profile: string; url?: string; headed?: boolean; worker?: string }): ReturnType<ProfileSessions['open']> {
     return this.profiles.open(input);
   }
 
@@ -455,13 +492,14 @@ export class App {
     return this.profiles.close(sessionId);
   }
 
-  /** 데이터 폴더 아래 프로필의 이름과 크기(MB)만 낸다 — 내용은 보이지 않는다. */
-  async listProfiles(): Promise<{ profile: string; size_mb: number }[]> {
+  /** `worker`(비우면 기본 워커)의 로그인 프로필 이름과 크기(MB)만 낸다 — 내용은 보이지 않는다. */
+  async listProfiles(worker?: string): Promise<{ profile: string; size_mb: number }[]> {
+    const core = await this.runner.place(worker, (placed) => this.coreFor(placed));
     const id = randomUUID();
     try {
-      return (await this.core.run({ type: 'profile_list', id })).value as { profile: string; size_mb: number }[];
+      return (await core.run({ type: 'profile_list', id })).value as { profile: string; size_mb: number }[];
     } finally {
-      this.core.release(id);
+      core.release(id);
     }
   }
 
@@ -539,17 +577,12 @@ export class App {
     });
   }
 
-  /** 「수집 PC」 선택칸의 재료. 하이브가 없거나 옛 하이브라 목록을 못 받으면 undefined — 화면이 입력칸으로 물러난다. */
+  /** 「수집 PC」 선택칸의 재료. 하이브가 없거나 목록을 못 받으면 undefined — 화면이 입력칸으로 물러난다. */
   async listWorkers(): Promise<HiveWorker[] | undefined> {
-    if (this.chrome?.listWorkers === undefined) return undefined;
-    try {
-      return await this.chrome.listWorkers();
-    } catch {
-      return undefined;
-    }
+    return this.hive?.listWorkers().catch(() => undefined);
   }
 
-  /** 저장된 설정이 Chrome을 띄울 PC(하이브 워커 id)를 바꾼다. 빈 값이면 지워 메인으로 돌린다. 선택자 등 나머지는 건드리지 않는다. */
+  /** 저장된 설정이 수집할 PC(하이브 워커)를 바꾼다. 빈 값이면 지워 기본 워커로 돌린다. 선택자 등 나머지는 건드리지 않는다. */
   setConfigWorker(name: string, worker: string | null): void {
     const rest = { ...(this.getConfigBody(name) as Record<string, unknown>) };
     delete rest.worker;
@@ -570,7 +603,7 @@ export class App {
   async close(): Promise<void> {
     await this.profiles.closeAll();
     await this.runner.idle();
-    await Promise.all([this.core.close(), this.localCore.close()]);
+    await Promise.all([...this.cores.values()].map((core) => core.close()));
     this.store.close();
   }
 }

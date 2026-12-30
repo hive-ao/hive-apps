@@ -8,7 +8,7 @@ import type { FailureKind } from '../failure.js';
 import type { ProfileAct } from '../profile-sessions.js';
 
 /** 통로 줄의 뜻이 바뀌면 올린다. */
-export const PROTOCOL = 1;
+export const PROTOCOL = 2;
 
 declare const __CRAWLER_VERSION__: string | undefined;
 /** 앱 판 — 묶음(`pack.mjs`)이 콘솔과 코어에 같은 값을 박는다. */
@@ -36,10 +36,15 @@ export type ToCore =
   | { type: 'profile_list'; id: string }
   | { type: 'cancel'; id: string }
   | { type: 'answer'; ask: string; value?: unknown; error?: { message: string; code?: string } }
-  | { type: 'collected'; id: string };
+  | { type: 'collected'; id: string }
+  /** 다른 코어가 알린 멈춘 사이트. */
+  | { type: 'paused'; host: string; until: number; reason: string; detail?: string };
 
 export type FromCore =
-  | { type: 'ready'; protocol: number; version: string }
+  /** `dir`은 코어가 일 폴더를 두는 곳(코어의 작업 폴더 기준 상대 경로) — 코어가 스스로 정했을 때만 싣는다. */
+  | { type: 'ready'; protocol: number; version: string; dir?: string }
+  /** 코어가 더 일할 수 없는 까닭. 표준 오류가 콘솔에 닿지 않는 통로가 있어 줄로도 낸다. */
+  | { type: 'fatal'; message: string }
   | { type: 'ask'; ask: string; request: AskRequest }
   | { type: 'login_failed'; fingerprint: string }
   | { type: 'paused'; host: string; until: number; reason: string; detail?: string }
@@ -54,8 +59,8 @@ export function encodeLine(message: ToCore | FromCore): string {
   return line;
 }
 
-const FROM_CORE = new Set<string>(['ready', 'ask', 'login_failed', 'paused', 'profile_closed', 'done', 'failed']);
-const TO_CORE = new Set<string>(['hello', 'crawl', 'try', 'profile_open', 'profile_act', 'profile_close', 'profile_list', 'cancel', 'answer', 'collected']);
+const FROM_CORE = new Set<string>(['ready', 'ask', 'login_failed', 'paused', 'profile_closed', 'done', 'failed', 'fatal']);
+const TO_CORE = new Set<string>(['hello', 'crawl', 'try', 'profile_open', 'profile_act', 'profile_close', 'profile_list', 'cancel', 'answer', 'collected', 'paused']);
 
 /** 줄을 읽는다. 모르는 종류는 버리지 않고 던진다 — 받는 쪽이 그 일을 실패시킨다. */
 function decode(line: string, known: Set<string>): { type: string } {
