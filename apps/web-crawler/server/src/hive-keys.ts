@@ -6,6 +6,7 @@ import { createHmac, randomBytes } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { LoginCredentials, LoginKeyNames, LoginKeyProvider, SecretValues } from '@autocast/web-crawler';
+import { pastRateLimit, RATE_WAIT_MAX_MS } from './hive-core.js';
 import type { Notifier } from './notify.js';
 
 /** 하이브 앱 API의 키 읽기 응답이다. 값은 이 앱 범위(`app:web-crawler`)의 키만 온다. */
@@ -18,7 +19,10 @@ export interface KeysReadResult {
 
 /** 키 읽기·청하기를 하는 쪽이다. 시험이 바꿔 끼운다. */
 export interface HiveKeysTransport {
-  /** `host`는 값을 보낼 페이지의 호스트다 — 하이브는 `LOGIN_`·`API_` 키를 허용 호스트에만 내준다. */
+  /**
+   * `host`는 값을 보낼 페이지의 호스트다 — 하이브는 `LOGIN_`·`API_` 키를 허용 호스트에만 내준다.
+   * 🔴 못 읽으면 던진다 — 「키 없음」(`missing`)은 하이브가 그렇게 답했을 때만이다.
+   */
   read(names: string[], host: string): Promise<KeysReadResult>;
   /** 사람에게 키를 넣어 달라고 청한다. 🔴 값을 싣지도 받지도 않는다. */
   request(names: string[], reason: string): Promise<void>;
@@ -30,7 +34,10 @@ export const KEY_REQUEST_COOLDOWN_MS = 60 * 60 * 1000;
 /** 실패한 키 표식 파일의 이름이다 — 데이터 폴더 바로 아래. */
 export const LOGIN_FAILURES_FILE = 'login-failures.json';
 
-/** 키 읽기·청하기 실패를 「키 없음」과 가르는 까닭이다 — 값은 담지 않는다. */
+/**
+ * 키 읽기·청하기가 실패한 까닭이다 — 값은 담지 않는다.
+ * 🔴 상태 숫자를 넣지 않는다 — 수집 실패 글에 실리면 실패 가르기가 사이트의 차단·로그인 요구로 읽는다.
+ */
 function httpReason(status: number): string {
   if (status === 401) return '인증 거절(HIVE_APP_TOKEN 확인)';
   if (status === 403) return '설명 파일 keys에 없는 이름';
@@ -39,43 +46,65 @@ function httpReason(status: number): string {
   return '하이브 앱 API 오류';
 }
 
-/** 하이브가 `HIVE_APP_API`를 줄 때 그 `keys.read`·`keys.request`로 통신하는 구현이다. */
-export function createHiveKeysTransport(env: NodeJS.ProcessEnv = process.env, log: (message: string) => void = (m) => console.error(m)): HiveKeysTransport | undefined {
+/** 하이브가 `HIVE_APP_API`를 줄 때 그 `keys.read`·`keys.request`로 통신하는 구현이다. 429면 `rateWaitMs`까지 기다려 다시 부른다. */
+export function createHiveKeysTransport(env: NodeJS.ProcessEnv = process.env, log: (message: string) => void = (m) => console.error(m), rateWaitMs: number = RATE_WAIT_MAX_MS): HiveKeysTransport | undefined {
   const api = env.HIVE_APP_API?.trim();
   if (!api) return undefined;
   const base = api.replace(/\/+$/, '');
   const token = env.HIVE_APP_TOKEN?.trim();
-  const post = async (path: string, body: unknown): Promise<Record<string, unknown>> => {
-    const response = await fetch(`${base}${path}`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) },
-      body: JSON.stringify(body),
-      signal: AbortSignal.timeout(5_000),
-    });
-    if (!response.ok) throw new Error(`${httpReason(response.status)} (HTTP ${response.status})`);
-    return (await response.json()) as Record<string, unknown>;
+  /** 실패는 {@link httpReason} 같은 정해 둔 글로만 던진다. */
+  const post = async (path: string, body: unknown, onWait?: () => void): Promise<Record<string, unknown>> => {
+    let response: Response;
+    try {
+      response = await pastRateLimit(
+        () =>
+          fetch(`${base}${path}`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) },
+            body: JSON.stringify(body),
+            signal: AbortSignal.timeout(5_000),
+          }),
+        { maxWaitMs: rateWaitMs, ...(onWait === undefined ? {} : { onWait }) },
+      );
+    } catch (error) {
+      log(`하이브 앱 API 연결 실패: ${error instanceof Error ? error.message : String(error)}`);
+      throw new Error('하이브가 답하지 않음');
+    }
+    if (!response.ok) {
+      log(`하이브 앱 API 거절: HTTP ${response.status}`);
+      throw new Error(httpReason(response.status));
+    }
+    try {
+      return (await response.json()) as Record<string, unknown>;
+    } catch {
+      // 🔴 해석 오류 글에는 본문 조각(키 값)이 실릴 수 있다.
+      throw new Error('하이브의 답을 읽지 못함');
+    }
   };
   return {
     async read(names, host) {
+      let body: Record<string, unknown>;
       try {
-        const body = await post('/v1/keys.read', { names, host });
-        const values = (body.values ?? {}) as Record<string, unknown>;
-        const out: Record<string, string> = {};
-        for (const name of names) if (typeof values[name] === 'string' && values[name] !== '') out[name] = values[name] as string;
-        const refused: unknown[] = Array.isArray(body.denied) ? body.denied : [];
-        const denied = names.filter((name) => out[name] === undefined && refused.includes(name));
-        return { values: out, missing: names.filter((name) => out[name] === undefined && !denied.includes(name)), denied };
+        body = await post('/v1/keys.read', { names, host });
       } catch (error) {
-        log(`키 읽기 실패: ${error instanceof Error ? error.message : String(error)}`);
-        return { values: {}, missing: names };
+        const failure = `하이브에서 키를 읽지 못했다 — ${(error as Error).message}`;
+        log(failure);
+        throw new Error(failure);
       }
+      const values = (body.values ?? {}) as Record<string, unknown>;
+      const out: Record<string, string> = {};
+      for (const name of names) if (typeof values[name] === 'string' && values[name] !== '') out[name] = values[name] as string;
+      const refused: unknown[] = Array.isArray(body.denied) ? body.denied : [];
+      const denied = names.filter((name) => out[name] === undefined && refused.includes(name));
+      return { values: out, missing: names.filter((name) => out[name] === undefined && !denied.includes(name)), denied };
     },
-    async request(names, reason) {
-      try {
-        await post('/v1/keys.request', { names, reason });
-      } catch (error) {
-        log(`키 청하기 실패: ${error instanceof Error ? error.message : String(error)}`);
-      }
+    request(names, reason) {
+      // 429를 기다리는 청하기는 뒤에서 마저 보낸다 — 수집을 붙잡지 않는다.
+      return new Promise<void>((release) => {
+        void post('/v1/keys.request', { names, reason }, release)
+          .catch((error: unknown) => log(`키 청하기 실패: ${(error as Error).message}`))
+          .finally(release);
+      });
     },
   };
 }

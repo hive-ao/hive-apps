@@ -35,6 +35,35 @@ export interface HiveCore {
   transport(worker: string): CoreTransport;
 }
 
+/** 429를 기다려 다시 부르는 합의 끝 — 하이브의 한도 창(1분)보다 길어야 한다. */
+export const RATE_WAIT_MAX_MS = 3 * 60_000;
+
+export interface RateLimitOptions {
+  maxWaitMs: number;
+  signal?: AbortSignal;
+  /** 처음으로 기다리게 될 때 부른다 — 부른 쪽을 붙잡지 않으려는 곳이 쓴다. */
+  onWait?: () => void;
+}
+
+/**
+ * 하이브 앱 API를 부르고, 429면 `retry-after`만큼 기다려 다시 부른다(429는 하이브가 받지 않은 호출이다).
+ * 기다림의 합이 `maxWaitMs`를 넘게 되면 429 답을 그대로 돌려준다. `request`는 부를 때마다 새 시간 제한을 만든다.
+ */
+export async function pastRateLimit(request: () => Promise<Response>, { maxWaitMs, signal, onWait }: RateLimitOptions): Promise<Response> {
+  let waited = 0;
+  for (;;) {
+    const response = await request();
+    if (response.status !== 429) return response;
+    const wait = (Number(response.headers.get('retry-after')) || 1) * 1000;
+    if (waited + wait > maxWaitMs) return response;
+    waited += wait;
+    await response.body?.cancel();
+    onWait?.();
+    await sleep(wait);
+    signal?.throwIfAborted();
+  }
+}
+
 export interface HiveCoreOptions {
   /** 답이 없거나 링크가 끊긴 호출을 다시 부르는 한도. 하이브가 코어를 쥐고 기다리는 5분보다 길어야 한다. */
   retryForMs?: number;
@@ -55,7 +84,7 @@ interface CallOptions {
   timeoutMs: number;
   /**
    * 같은 번호·같은 내용으로 다시 불러도 되는 호출인가. `true`면 답 없음·5xx·409(링크 끊김)를 다시 부른다.
-   * 429는 아직 받지 않은 호출이라 늘 다시 부른다.
+   * 429는 아직 받지 않은 호출이라 늘 다시 부른다({@link pastRateLimit}).
    */
   again?: boolean;
   signal?: AbortSignal;
@@ -79,12 +108,16 @@ export function createHiveCore(env: NodeJS.ProcessEnv = process.env, log: (messa
       let response: Response | undefined;
       let text = '';
       try {
-        response = await fetch(`${base}/v1/${method}`, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) },
-          body: JSON.stringify(body),
-          signal: signal === undefined ? AbortSignal.timeout(timeoutMs) : AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]),
-        });
+        response = await pastRateLimit(
+          () =>
+            fetch(`${base}/v1/${method}`, {
+              method: 'POST',
+              headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) },
+              body: JSON.stringify(body),
+              signal: signal === undefined ? AbortSignal.timeout(timeoutMs) : AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]),
+            }),
+          { maxWaitMs: retryForMs, ...(signal === undefined ? {} : { signal }) },
+        );
         text = await response.text();
       } catch (error) {
         response = undefined;
@@ -92,11 +125,6 @@ export function createHiveCore(env: NodeJS.ProcessEnv = process.env, log: (messa
       }
       signal?.throwIfAborted();
       if (response?.ok) return JSON.parse(text) as Record<string, unknown>;
-      if (response?.status === 429) {
-        await sleep((Number(response.headers.get('retry-after')) || 1) * 1000);
-        signal?.throwIfAborted();
-        continue;
-      }
       const reason = text.trim() || `HTTP ${response?.status}`;
       const transient = response === undefined || response.status === 409 || response.status >= 500;
       failingSince ??= Date.now();
