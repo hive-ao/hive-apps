@@ -282,6 +282,8 @@ function watch(job) {
 let channel; // 지금 열린 통로
 let opening;
 let hello; // 콘솔의 hello
+let live; // 마지막으로 연 통로의 번호(약속) — 여는 중에 끝나도 닫을 수 있게 core.open을 부를 때부터 든다
+let quitting = false;
 
 function closeChannel(ch, reason) {
   if (ch.over) return;
@@ -369,7 +371,10 @@ async function receive(ch) {
 async function openChannel() {
   const main = (await workers()).find((w) => w.main);
   if (!main) throw new Error("메인 워커를 찾지 못했다");
-  const res = await call("core.open", { worker: main.id });
+  if (quitting) throw new Error("끝나는 중이다");
+  const opened = call("core.open", { worker: main.id });
+  live = opened.then((r) => r.channel_id, () => undefined);
+  const res = await opened;
   const ch = { id: res.channel_id, seq: 1, sending: Promise.resolve(), delivering: Promise.resolve(), pending: new Map(), fetched: new Map(), over: false };
   const greeted = new Promise((ok, no) => (ch.ready = { ok, no }));
   const timer = setTimeout(() => closeChannel(ch, "코어가 ready를 보내지 않았다"), HANDSHAKE_MS);
@@ -383,14 +388,23 @@ async function openChannel() {
   return ch;
 }
 
+/** 열린 통로를 준다. 없으면 열고, 여는 중이면 그것을 기다린다. */
+async function openedChannel() {
+  if (channel) return channel;
+  opening ??= openChannel()
+    .then((ch) => {
+      if (ch.over) throw new Error("코어가 끝났다");
+      return (channel = ch);
+    })
+    .finally(() => (opening = undefined));
+  return opening;
+}
+
 async function onChannel(m) {
   try {
-    if (!channel) {
-      opening ??= openChannel().finally(() => (opening = undefined));
-      channel = await opening;
-    }
-    channel.pending.set(m.job, true);
-    await send(channel, m);
+    const ch = await openedChannel();
+    ch.pending.set(m.job, true);
+    await send(ch, m);
   } catch (e) {
     failed(m.job, "CORE_START_FAILED", e.message);
   }
@@ -413,7 +427,10 @@ function onConsole(m) {
   if (m.type === "hello") {
     const ready = engineVersion();
     hello = { type: "hello", protocol: ready.protocol, version: ready.version };
-    return say(ready);
+    say(ready);
+    // 첫 미리보기에 여는 시간이 얹히지 않게 미리 연다. 못 열면 다음 일이 다시 연다.
+    openedChannel().catch((e) => log("통로를 미리 열지 못했다:", e.message));
+    return;
   }
   const known = jobs[m.job];
   if (m.type === "render") return startRender(m);
@@ -441,11 +458,11 @@ function onConsole(m) {
 
 async function quit() {
   [...watching.keys()].forEach(unwatch);
-  const ch = channel;
-  if (ch) {
-    ch.over = true;
-    await call("core.close", { channel_id: ch.id }).catch((e) => log("통로를 닫지 못했다:", e.message));
-  }
+  quitting = true;
+  if (channel) channel.over = true;
+  const id = await live;
+  // 404는 앞서 닫은 통로다.
+  if (id) await call("core.close", { channel_id: id }).catch((e) => e.status === 404 || log("통로를 닫지 못했다:", e.message));
   process.exit(0); // 렌더는 코어 일이라 계속 돈다
 }
 

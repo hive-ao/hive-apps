@@ -1,5 +1,5 @@
 // 연결 프로그램 시험 — 가짜 앱 API 뒤에 실제 `video core`를 두고, 실제 콘솔(`video serve`)에서 끝까지 돌린다.
-// 돌리기: VIDEO_ENGINE=<video 실행 파일> node --test apps/autocastify-video/core-link.test.mjs  (ffmpeg 필요)
+// 통로를 여는 시점의 시험은 엔진 없이도 돈다. 돌리기: VIDEO_ENGINE=<video 실행 파일> node --test apps/autocastify-video/core-link.test.mjs  (ffmpeg 필요)
 // @author Seok Kyun. Choi.
 // @since 2026-12-31
 import assert from "node:assert/strict";
@@ -380,4 +380,132 @@ test("core.sh는 엔진이 안 뜨면 까닭을 사람 말로 낸다", () => {
   run([], "job");
   assert.equal(JSON.parse(readFileSync(join(dir, "result.json"), "utf8")).error.code, "CORE_UNAVAILABLE");
   rmSync(dir, { recursive: true, force: true });
+});
+
+/** 엔진 없이 연결 프로그램만 띄운다. 코어는 가짜 앱 API가 흉내 내고, `open`·`ready`로 여는 시점을 시험이 정한다. */
+async function startLink(t, { open = async () => {}, ready = true } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), "core-link-open-test-"));
+  const fake = join(dir, "video");
+  writeFileSync(fake, `#!/bin/sh\necho '{"type":"ready","protocol":1,"version":"t"}'\n`, { mode: 0o755 });
+  const calls = [];
+  const lines = new Map(); // 통로 → 코어가 낸 줄
+  const server = createServer(async (req, res) => {
+    let body = "";
+    for await (const c of req) body += c;
+    const method = req.url.replace("/v1/", "");
+    const input = JSON.parse(body);
+    calls.push({ method, ...input });
+    const reply = (v) => res.end(JSON.stringify(v));
+    if (method === "workers.list") return reply({ workers: [{ id: "m", main: true }] });
+    if (method === "core.open") {
+      const id = `ch${calls.filter((c) => c.method === "core.open").length}`;
+      lines.set(id, []);
+      try {
+        await open(id);
+      } catch (e) {
+        return res.writeHead(400).end(e.message);
+      }
+      return reply({ channel_id: id, worker: "m" });
+    }
+    if (method === "core.send") {
+      for (const l of input.lines) {
+        const m = JSON.parse(l);
+        const out = lines.get(input.channel_id);
+        if (m.type === "hello" && ready) out.push({ type: "ready", protocol: 1, version: "t" });
+        if (m.type === "frame") out.push({ type: "done", job: m.job });
+      }
+      return reply({ next: 0 });
+    }
+    if (method === "core.receive") {
+      await new Promise((ok) => setTimeout(ok, 20));
+      const out = lines.get(input.channel_id).map((m, i) => ({ seq: i + 1, line: JSON.stringify(m) }));
+      return reply({ lines: out.filter((l) => l.seq > input.after) });
+    }
+    return reply({});
+  });
+  const url = await new Promise((ok) => server.listen(0, "127.0.0.1", () => ok(`http://127.0.0.1:${server.address().port}`)));
+  const proc = spawn(process.execPath, [join(here, "core-link.mjs")], {
+    env: { PATH: process.env.PATH, HIVE_APP_API: url, HIVE_APP_TOKEN: "t", HIVE_APP_DATA: dir, VIDEO_ENGINE: fake },
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  const said = [];
+  let errors = "";
+  createInterface({ input: proc.stdout }).on("line", (l) => said.push(JSON.parse(l)));
+  proc.stderr.on("data", (d) => (errors += d));
+  const exited = new Promise((ok) => proc.on("exit", ok));
+  t.after(() => {
+    proc.kill();
+    server.closeAllConnections();
+    server.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const tell = (m) => proc.stdin.write(`${JSON.stringify(m)}\n`);
+  tell({ type: "hello" });
+  return {
+    tell,
+    said,
+    errors: () => errors,
+    of: (method) => calls.filter((c) => c.method === method),
+    end: () => (proc.stdin.end(), exited),
+  };
+}
+
+const gate = () => {
+  let open;
+  const wait = new Promise((ok) => (open = ok));
+  return { wait, open };
+};
+
+test("일이 없어도 통로를 미리 하나 연다. 표준 입력이 끝나면 닫는다", async (t) => {
+  const link = await startLink(t);
+  await until("미리 열기", () => link.of("core.send").length === 1);
+  link.tell({ type: "frame", job: "a" });
+  await until("답", () => link.said.some((m) => m.job === "a" && m.type === "done"));
+  assert.equal(link.of("core.open").length, 1);
+  await link.end();
+  assert.deepEqual(link.of("core.close").map((c) => c.channel_id), ["ch1"]);
+});
+
+test("여는 중에 일이 여럿 와도 통로는 하나고, ready 답은 늦지 않는다", async (t) => {
+  const g = gate();
+  const link = await startLink(t, { open: () => g.wait });
+  await until("ready와 열기", () => link.said.some((m) => m.type === "ready") && link.of("core.open").length === 1);
+  for (const job of ["a", "b", "c"]) link.tell({ type: "frame", job });
+  await new Promise((ok) => setTimeout(ok, 200));
+  g.open();
+  await until("답", () => link.said.filter((m) => m.type === "done").length === 3);
+  assert.equal(link.of("core.open").length, 1);
+});
+
+test("미리 열지 못하면 까닭을 적고 다음 일이 새로 연다", async (t) => {
+  let fail = true;
+  const link = await startLink(t, {
+    open: async () => {
+      if (fail) throw new Error("코어를 못 띄운다");
+    },
+  });
+  await until("까닭", () => link.errors().includes("코어를 못 띄운다"));
+  assert.deepEqual(link.said.map((m) => m.type), ["ready"]);
+  fail = false;
+  link.tell({ type: "frame", job: "a" });
+  await until("답", () => link.said.some((m) => m.type === "done"));
+  assert.equal(link.of("core.open").length, 2);
+});
+
+test("core.open이 답하기 전에 표준 입력이 끝나도 그 통로를 닫는다", async (t) => {
+  const g = gate();
+  const link = await startLink(t, { open: () => g.wait });
+  await until("열기", () => link.of("core.open").length === 1);
+  const exited = link.end();
+  await new Promise((ok) => setTimeout(ok, 200));
+  g.open();
+  await exited;
+  assert.deepEqual(link.of("core.close").map((c) => c.channel_id), ["ch1"]);
+});
+
+test("코어의 ready를 기다리는 중에 표준 입력이 끝나도 통로를 닫는다", async (t) => {
+  const link = await startLink(t, { ready: false });
+  await until("hello", () => link.of("core.send").length === 1);
+  await link.end();
+  assert.deepEqual(link.of("core.close").map((c) => c.channel_id), ["ch1"]);
 });
