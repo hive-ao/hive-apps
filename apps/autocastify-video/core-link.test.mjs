@@ -25,6 +25,11 @@ function fakeHive(root, appData) {
   const calls = [];
   const env = (mode, work) => ({ PATH: process.env.PATH, HOME: work, HIVE_CORE_MODE: mode, VIDEO_FORCE_CPU: "1", VIDEO_CORE_WORK: join(work, "work") });
   let n = 0;
+  const opts = { old: false }; // old: rev도 기다리기도 없는 하이브
+  const waiting = new Set(); // 지금 기다리는 core.status
+  const statusCalls = []; // {job_id, after, wait, at}
+  const changed = (job) => job.wake.splice(0).forEach((w) => w());
+  const revOf = (job) => `${job.state}:${job.progress}`;
 
   const methods = {
     "workers.list": () => ({ workers: [{ id: "m", name: "main", main: true, default: true }, { id: "s", name: "sub", main: false }] }),
@@ -89,8 +94,11 @@ function fakeHive(root, appData) {
       mkdirSync(work, { recursive: true });
       writeFileSync(join(work, "input.json"), JSON.stringify(input));
       const proc = spawn(engine, ["core", "--job", work], { cwd: work, env: env("job", work), stdio: ["ignore", "pipe", "inherit"], detached: true });
-      const job = { proc, work, worker, input, state: "running", progress: 0 };
-      createInterface({ input: proc.stdout }).on("line", (l) => (job.progress = JSON.parse(l).progress));
+      const job = { proc, work, worker, input, state: "running", progress: 0, wake: [] };
+      createInterface({ input: proc.stdout }).on("line", (l) => {
+        job.progress = JSON.parse(l).progress;
+        changed(job);
+      });
       proc.on("close", (code) => {
         if (job.state !== "running") return;
         const dir = join(appData, "core-jobs", id);
@@ -107,17 +115,36 @@ function fakeHive(root, appData) {
           job.error_code = error.code;
         }
         job.state = code === 0 ? "done" : "failed";
+        changed(job);
       });
       jobs.set(id, job);
       return { job_id: id, worker };
     },
-    "core.status": ({ job_id }) => {
-      const { proc, work, input, ...st } = jobs.get(job_id);
-      return { job_id, ...st };
+    "core.status": async ({ job_id, after, wait }, res) => {
+      statusCalls.push({ job_id, after, wait, at: Date.now() });
+      const job = jobs.get(job_id);
+      // 옛 하이브는 after를 core.receive의 줄 번호(숫자)로만 읽는다.
+      if (opts.old) assert.equal(after, undefined, "rev를 주지 않았는데 after를 보냈다");
+      else if (wait && after === revOf(job)) {
+        await new Promise((ok) => {
+          const end = () => {
+            clearTimeout(timer);
+            waiting.delete(end);
+            ok();
+          };
+          const timer = setTimeout(end, wait * 1000);
+          waiting.add(end);
+          job.wake.push(end);
+          res.on("close", end);
+        });
+      }
+      const { proc, work, input, wake, ...st } = job;
+      return { job_id, ...st, ...(!opts.old && { rev: revOf(job) }) };
     },
     "core.cancel": ({ job_id }) => {
       const job = jobs.get(job_id);
       job.state = "cancelled";
+      changed(job);
       process.kill(-job.proc.pid, "SIGKILL");
       return {};
     },
@@ -129,7 +156,7 @@ function fakeHive(root, appData) {
     for await (const c of req) body += c;
     calls.push(method);
     try {
-      res.end(JSON.stringify(await methods[method](JSON.parse(body))));
+      res.end(JSON.stringify(await methods[method](JSON.parse(body), res)));
     } catch (e) {
       res.writeHead(400).end(String(e.message));
     }
@@ -137,6 +164,9 @@ function fakeHive(root, appData) {
   return {
     jobs,
     calls,
+    opts,
+    waiting,
+    statusCalls,
     listen: () => new Promise((ok) => server.listen(0, "127.0.0.1", () => ok(`http://127.0.0.1:${server.address().port}`))),
     close: () => {
       channels.forEach((c) => c.proc.kill());
@@ -277,10 +307,59 @@ test("콘솔을 다시 띄워도 렌더를 이어 받는다", { skip }, async ()
   assert.equal(done.frames, 1200);
 });
 
+test("렌더마다 바뀔 때까지 기다려 읽는다", { skip }, async () => {
+  const from = hive.statusCalls.length;
+  const ids = [];
+  for (let i = 0; i < 3; i++) ids.push(await render({ document: doc("clip.mp4", 10) }));
+  for (const id of ids) assert.equal((await finished(id)).status, "COMPLETED");
+  const calls = hive.statusCalls.slice(from);
+  assert.ok(calls.every((c) => c.wait === 25));
+  // 일마다 첫 호출만 after 없이 바로 묻고, 그 뒤는 앞의 답의 rev를 싣는다.
+  assert.equal(calls.filter((c) => c.after === undefined).length, 3);
+  assert.equal(new Set(calls.map((c) => `${c.job_id} ${c.after}`)).size, calls.length, "같은 상태를 두 번 묻지 않는다");
+});
+
+test("취소하면 기다리던 읽기를 끊는다", { skip }, async () => {
+  const id = await render({ document: doc("clip.mp4", 120) });
+  await until("진행", async () => (await job(id)).progress > 0);
+  const [hiveId, core] = [...hive.jobs].at(-1);
+  process.kill(-core.proc.pid, "SIGSTOP"); // 바뀌는 것이 없어 읽기가 기다린다
+  await until("기다림", () => hive.waiting.size === 1);
+  const from = hive.statusCalls.length;
+  assert.equal((await console_.api("DELETE", `/renders/${id}`)).status, 200);
+  await until("끊김", () => hive.waiting.size === 0);
+  assert.equal((await finished(id)).status, "CANCELLED");
+  assert.equal(hive.statusCalls.slice(from).filter((c) => c.job_id === hiveId).length, 0);
+});
+
+test("rev가 없는 하이브에서는 모든 렌더를 합쳐 1초에 한 번 읽는다", { skip }, async (t) => {
+  hive.opts.old = true;
+  t.after(() => (hive.opts.old = false));
+  const from = hive.statusCalls.length;
+  const ids = [await render({ document: doc("clip.mp4", 20) }), await render({ document: doc("clip.mp4", 20) })];
+  for (const id of ids) assert.equal((await finished(id)).status, "COMPLETED");
+  const at = hive.statusCalls.slice(from).map((c) => c.at);
+  assert.ok(at.length >= 3, `읽은 수 ${at.length}`);
+  // 일마다의 첫 읽기 둘 뒤로는 1초에 하나다.
+  at.slice(2).reduce((prev, now) => (assert.ok(now - prev > 900, `${now - prev}ms 만에 다시 읽었다`), now));
+});
+
 test("코어가 실패하면 그 까닭이 렌더에 남는다", { skip }, async () => {
   const done = await finished(await render({ document: doc("clip.mp4", 2), target: "no-such-worker" }));
   assert.equal(done.status, "FAILED", JSON.stringify(done));
   assert.match(done.error, /그런 워커가 없다/);
+});
+
+test("core.sh는 일로 뜰 때만 HIVE_CORE_DATA 아래에 GPU 확인 파일을 준다", () => {
+  const dir = mkdtempSync(join(tmpdir(), "core-sh-test-"));
+  mkdirSync(join(dir, "bin"));
+  copyFileSync(join(here, "core.sh"), join(dir, "core.sh"));
+  writeFileSync(join(dir, "bin", "video"), '#!/bin/sh\nprintf %s "${VIDEO_DEVICE_FILE-none}"\n', { mode: 0o755 });
+  const run = (env) => execFileSync("bash", [join(dir, "core.sh")], { cwd: dir, env: { PATH: process.env.PATH, ...env }, stdio: "pipe" }).toString();
+  assert.equal(run({ HIVE_CORE_MODE: "job", HIVE_CORE_DATA: join(dir, "data") }), join(dir, "data", "video-device"));
+  assert.equal(run({ HIVE_CORE_MODE: "job" }), "none");
+  assert.equal(run({ HIVE_CORE_MODE: "channel", HIVE_CORE_DATA: join(dir, "data") }), "none");
+  rmSync(dir, { recursive: true, force: true });
 });
 
 test("core.sh는 엔진이 안 뜨면 까닭을 사람 말로 낸다", () => {

@@ -9,6 +9,7 @@ import { constants, createReadStream, mkdirSync, readFileSync, realpathSync, ren
 import { copyFile } from "node:fs/promises";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { createInterface } from "node:readline";
+import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 // 모델을 부르는 것은 콘솔뿐이다 — 여기서 띄우는 프로그램에는 모델 키를 넘기지 않는다.
@@ -16,7 +17,8 @@ delete process.env.VIDEO_EDITOR_API_KEY;
 delete process.env.ANTHROPIC_API_KEY;
 
 const PROTOCOL = 1;
-const POLL_MS = 1000; // core.status는 도는 렌더를 모두 합쳐 1초에 한 번
+const STATUS_WAIT_S = 25; // core.status가 일이 바뀔 때까지 기다리는 길이(하이브 상한)
+const POLL_MS = 1000; // 기다리지 못하는 하이브는 도는 렌더를 모두 합쳐 1초에 한 번 읽는다
 const HANDSHAKE_MS = 30_000;
 const PUT_BATCH = 100;
 
@@ -32,7 +34,6 @@ const staging = join(home, "staging");
 const jobsFile = join(home, "jobs.json");
 const engine = process.env.VIDEO_ENGINE ?? join(dirname(fileURLToPath(import.meta.url)), "..", "bin", "video");
 
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const say = (m) => process.stdout.write(`${JSON.stringify(m)}\n`);
 const failed = (job, code, message) => say({ type: "failed", job, code, message });
 const log = (...a) => console.error("core-link:", ...a);
@@ -47,15 +48,16 @@ class ApiError extends Error {
 }
 
 /** 상한(429)은 하이브가 말한 만큼 기다렸다 다시 부른다. */
-async function call(method, body) {
+async function call(method, body, signal) {
   for (;;) {
     const res = await fetch(`${api}/v1/${method}`, {
       method: "POST",
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
       body: JSON.stringify(body),
+      signal,
     });
     if (res.status === 429) {
-      await sleep((Number(res.headers.get("retry-after")) || 2) * 1000);
+      await sleep((Number(res.headers.get("retry-after")) || 2) * 1000, undefined, { signal });
       continue;
     }
     const text = await res.text();
@@ -70,7 +72,8 @@ async function call(method, body) {
 function sha256(path) {
   return new Promise((ok, no) => {
     const h = createHash("sha256");
-    createReadStream(path).on("error", no).on("data", (d) => h.update(d)).on("end", () => ok(h.digest("hex")));
+    // 기본 읽기 단위(64KB)로는 수십 MB 영상의 해시가 세 배쯤 걸린다.
+    createReadStream(path, { highWaterMark: 1 << 20 }).on("error", no).on("data", (d) => h.update(d)).on("end", () => ok(h.digest("hex")));
   });
 }
 
@@ -133,7 +136,7 @@ async function workers() {
 /** 콘솔의 일 번호 → {hive, total, worker}. 콘솔이 다시 떠도 이어 받도록 파일에 남긴다. */
 let jobs = {};
 const preparing = new Map(); // 콘솔의 일 번호 → {cancelled}
-const watching = new Map(); // 콘솔의 일 번호 → 마지막으로 알린 done
+const watching = new Map(); // 콘솔의 일 번호 → {done: 마지막으로 알린 done, stop: 기다리는 읽기를 끊는다}
 
 function saveJobs() {
   mkdirSync(home, { recursive: true });
@@ -143,8 +146,13 @@ function saveJobs() {
 
 const resultDir = (hive) => join(data, "core-jobs", hive);
 
-function forget(job) {
+function unwatch(job) {
+  watching.get(job)?.stop.abort();
   watching.delete(job);
+}
+
+function forget(job) {
+  unwatch(job);
   const known = jobs[job];
   if (!known) return;
   rmSync(resultDir(known.hive), { recursive: true, force: true });
@@ -178,7 +186,7 @@ async function startRender(m) {
     jobs[m.job] = { hive: res.job_id, total: totalFrames(input.doc), worker: res.worker };
     saveJobs();
     if (state.cancelled) return await cancelRender(m.job);
-    watching.set(m.job, -1);
+    watch(m.job);
   } catch (e) {
     failed(m.job, state.cancelled ? "CANCELLED" : "RENDER_FAILED", e.message);
   } finally {
@@ -187,7 +195,7 @@ async function startRender(m) {
 }
 
 async function cancelRender(job) {
-  watching.delete(job);
+  unwatch(job);
   try {
     await call("core.cancel", { job_id: jobs[job].hive });
   } catch (e) {
@@ -197,47 +205,76 @@ async function cancelRender(job) {
   failed(job, "CANCELLED", "취소됨");
 }
 
-async function check(job) {
+/** 읽은 상태를 콘솔의 줄로 바꾼다. 일이 끝났으면 true. */
+async function report(job, w, st) {
   const known = jobs[job];
-  let st;
-  try {
-    st = await call("core.status", { job_id: known.hive });
-  } catch (e) {
-    if (e.status !== 404 || !watching.has(job)) return log("상태를 읽지 못했다:", e.message);
-    forget(job);
-    return failed(job, "JOB_UNKNOWN", "하이브가 모르는 일이다");
-  }
-  if (!watching.has(job)) return; // 기다리는 사이에 취소됐다
   if (st.state === "done") {
     const video = st.files?.find((f) => f.endsWith(join("out", "video.mp4")));
     if (!video) {
       forget(job);
-      return failed(job, "RENDER_FAILED", "코어의 결과에 영상이 없다");
+      failed(job, "RENDER_FAILED", "코어의 결과에 영상이 없다");
+      return true;
     }
     const result = st.result ?? JSON.parse(readFileSync(join(resultDir(known.hive), "result.json"), "utf8"));
     const file = { sha256: await sha256(video), bytes: statSync(video).size, path: video };
+    if (watching.get(job) !== w) return true; // 해시하는 사이에 취소됐다
     watching.delete(job); // 짝과 결과는 close까지 둔다
-    return say({ type: "done", job, files: [file], result });
+    say({ type: "done", job, files: [file], result });
+    return true;
   }
   if (st.state === "failed" || st.state === "cancelled") {
     forget(job);
-    if (st.state === "cancelled") return failed(job, "CANCELLED", "취소됨");
-    return failed(job, st.error_code || "RENDER_FAILED", st.error || "코어의 일이 실패했다");
+    if (st.state === "cancelled") failed(job, "CANCELLED", "취소됨");
+    else failed(job, st.error_code || "RENDER_FAILED", st.error || "코어의 일이 실패했다");
+    return true;
   }
   const done = Math.floor((st.progress ?? 0) * known.total);
-  if (done !== watching.get(job)) {
-    watching.set(job, done);
+  if (done !== w.done) {
+    w.done = done;
     say({ type: "progress", job, done, total: known.total });
+  }
+  return false;
+}
+
+let paced = false; // 마지막 답에 rev가 없었다 — 기다리지 못하는 하이브
+let lastTurn = 0;
+
+/** 모든 렌더가 함께 서는 줄 — 1초에 하나씩 차례가 온다. */
+function turn(signal) {
+  lastTurn = Math.max(Date.now(), lastTurn) + POLL_MS;
+  return sleep(lastTurn - Date.now(), undefined, { signal });
+}
+
+/** 렌더 하나를 끝까지 따라간다. 일이 바뀌면 답이 오고, 답이 오면 바로 다시 부른다. */
+async function follow(job, w) {
+  const { signal } = w.stop;
+  let after; // 앞의 답의 rev. rev를 주지 않는 하이브에는 보내지 않는다 — 그 하이브는 after를 숫자로만 읽는다
+  while (!signal.aborted) {
+    try {
+      if (paced) await turn(signal);
+      const st = await call("core.status", { job_id: jobs[job].hive, after, wait: STATUS_WAIT_S }, signal);
+      if (watching.get(job) !== w) return;
+      paced = !st.rev;
+      if (await report(job, w, st)) return;
+      after = st.rev;
+    } catch (e) {
+      if (signal.aborted) return;
+      if (e.status === 404) {
+        forget(job);
+        return failed(job, "JOB_UNKNOWN", "하이브가 모르는 일이다");
+      }
+      log("상태를 읽지 못했다:", e.message);
+      after = undefined;
+      await sleep(POLL_MS, undefined, { signal }).catch(() => {});
+    }
   }
 }
 
-async function poll() {
-  let turn = 0;
-  for (;;) {
-    await sleep(POLL_MS);
-    const ids = [...watching.keys()];
-    if (ids.length) await check(ids[turn++ % ids.length]).catch((e) => log(e.message));
-  }
+function watch(job) {
+  unwatch(job);
+  const w = { done: -1, stop: new AbortController() };
+  watching.set(job, w);
+  follow(job, w).catch((e) => log(e.message));
 }
 
 // ── 메인 코어(통로) ──
@@ -381,7 +418,7 @@ function onConsole(m) {
   const known = jobs[m.job];
   if (m.type === "render") return startRender(m);
   if (m.type === "attach") {
-    if (known) watching.set(m.job, -1);
+    if (known) watch(m.job);
     else failed(m.job, "JOB_UNKNOWN", "이어 받을 일이 없다");
     return;
   }
@@ -403,6 +440,7 @@ function onConsole(m) {
 }
 
 async function quit() {
+  [...watching.keys()].forEach(unwatch);
   const ch = channel;
   if (ch) {
     ch.over = true;
@@ -418,7 +456,6 @@ try {
   if (e.code !== "ENOENT") log("적어 둔 짝을 읽지 못했다:", e.message);
 }
 process.stdout.on("error", () => process.exit(0));
-poll();
 createInterface({ input: process.stdin })
   .on("line", (line) => {
     if (!line.trim()) return;

@@ -26,6 +26,8 @@ fi
 
 [ "${1:-}" = "--check" ] && exit 0
 if [ "${HIVE_CORE_MODE:-}" = "job" ]; then
+  # 렌더마다 새 프로세스라 GPU 확인 결과를 일 사이에 남긴다. 그 폴더가 비워지면 다시 잰다.
+  [ -n "${HIVE_CORE_DATA:-}" ] && export VIDEO_DEVICE_FILE="$HIVE_CORE_DATA/video-device"
   exec "$video" core --job "$PWD"
 fi
 VIDEO_CORE_WORK="$PWD/work" exec "$video" core
