@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from '@jest/globals';
 import { executeWebCrawler } from '@autocast/web-crawler';
+import { App } from '../src/app.js';
 import { classifyFailure } from '../src/failure.js';
 import { createHiveKeysTransport, HiveLoginKeys } from '../src/hive-keys.js';
 import { createNotifier } from '../src/notify.js';
@@ -17,6 +18,8 @@ import { SITE_PASS, SITE_USER, startLoginSite } from './helpers/login-site.js';
 const USER_KEY = 'LOGIN_X_USER';
 const PASS_KEY = 'LOGIN_X_PASS';
 const ALLOWED = [USER_KEY, PASS_KEY];
+/** 빌드한 코어 — `pnpm build` 뒤에 있다. */
+const CORE = join(__dirname, '..', 'dist', 'core', 'main.js');
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** 하이브 앱 API 계약(`POST /app-api/v1/{method}`, 점 구분 메서드)만 받는 가짜 서버다. */
@@ -96,6 +99,10 @@ describe('하이브 앱 API 키 경로(가짜 하이브 서버)', () => {
     expect(error.message).toContain(reason);
     // 상태 숫자가 실리면 사이트의 차단·로그인 요구로 갈린다.
     expect(classifyFailure(error)).toBe('error');
+    // 앞선 수집이 남긴 도달 지점(로그인 주소로 넘어감·401)이 있어도 같다.
+    const reached = { dataKey: 'p', requestedUrl: 'http://x/members', finalUrl: 'http://x/signin' };
+    expect(classifyFailure(error, [{ ...reached, statusCode: 200 }])).toBe('error');
+    expect(classifyFailure(error, [{ ...reached, statusCode: 401 }])).toBe('error');
     expect(logs.join('\n')).toContain(status);
     expect(`${error.message}\n${logs.join('\n')}`).not.toContain('secret-pass-77');
     expect(hits).toEqual(['POST /app-api/v1/keys.read']);
@@ -164,6 +171,38 @@ describe('하이브 앱 API 키 경로(가짜 하이브 서버)', () => {
       await expect(collect(0)).rejects.toThrow('하이브에서 키를 읽지 못했다 — 요청이 너무 잦음');
       expect(hits).not.toContain('POST /app-api/v1/keys.request');
     } finally {
+      await site.close();
+    }
+  }, 60_000);
+
+  it('코어를 거친 로그인 수집 — 로그인 주소로 넘어가도 키를 못 읽으면 error이고, 하이브가 missing이면 login_required다', async () => {
+    const site = await startLoginSite();
+    const dir = mkdtempSync(join(tmpdir(), 'hk-a-'));
+    dirs.push(dir);
+    const app = new App({ dataDir: dir, env: { ...process.env, AUTOCAST_CRAWLER_ALLOW_PRIVATE_NETWORK: 'true' }, loginKeys: keysWith([], 0), notify: async () => undefined, log: () => undefined, coreEntry: CORE });
+    const collect = async () => {
+      const job = app.startSaved({ configName: 'members', save: false });
+      await app.runner.idle();
+      return app.getJob(job.id)!;
+    };
+    try {
+      app.saveConfig('members', {
+        title: '회원 상품',
+        url: `${site.url}/members`,
+        timeout: 4_000,
+        loginUrlPattern: 'signin',
+        login: { usernameSelector: '#u', passwordSelector: '#p', submitSelector: '#go', ...LOGIN },
+        collectionConfigs: [{ selector: 'li.item', contentType: 'CONTENT', dataName: '상품', dataKey: 'products', extractionSpecs: [{ selector: 'a.name', contentType: 'TEXT', dataName: '이름', dataType: 'STRING', dataKey: 'name' }] }],
+      });
+      mode = 'limited';
+      const unread = await collect();
+      expect(unread.error).toContain('하이브에서 키를 읽지 못했다 — 요청이 너무 잦음');
+      expect(unread.failureKind).toBe('error');
+
+      mode = 'absent';
+      expect((await collect()).failureKind).toBe('login_required');
+    } finally {
+      await app.close();
       await site.close();
     }
   }, 60_000);

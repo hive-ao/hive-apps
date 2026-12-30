@@ -16,6 +16,9 @@ import { evaluateResultQuality, judgeCollections, type CollectionConfig, type Co
 export const FAILURE_KINDS = ['blocked', 'captcha', 'login_required', 'key_missing', 'structure_changed', 'timeout', 'error'] as const;
 export type FailureKind = (typeof FAILURE_KINDS)[number];
 
+/** 키를 읽지 못한 실패 글의 머리다 — 키 경로가 이 글로 던지고 {@link classifyFailure}가 알아본다(코어로는 글만 건너간다). */
+export const KEY_READ_FAILED = '하이브에서 키를 읽지 못했다';
+
 /** 값 꼴·0행 판정이 던지는 오류다 — 구조가 바뀐 것으로 본다. */
 export class ShapeMismatchError extends Error {
   override readonly name = 'ShapeMismatchError';
@@ -103,6 +106,8 @@ export function classifyFailure(error: unknown, observations: readonly Navigatio
   const code = (error as { code?: unknown } | null)?.code;
   const text = typeof code === 'string' ? `${code} ${message}` : message;
   // 도달 지점이 가장 믿을 만한 단서다 — 구조·시간 초과·일반 오류는 그것으로 덮는다. 오류 글이 이미 캡차·로그인·차단을 말하면 그 글이 이긴다.
+  // 🔴 키는 로그인 화면에서 묻는다 — 화면으로 가르면 `login_required`가 되어 키를 넣으라고 안내한다.
+  if (text.includes(KEY_READ_FAILED)) return 'error';
   if (KEY_MISSING.test(text)) return 'key_missing';
   if (CAPTCHA.test(text)) return 'captcha';
   if (LOGIN.test(text)) return 'login_required';

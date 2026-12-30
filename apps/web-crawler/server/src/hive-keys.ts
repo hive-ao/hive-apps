@@ -6,6 +6,7 @@ import { createHmac, randomBytes } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { LoginCredentials, LoginKeyNames, LoginKeyProvider, SecretValues } from '@autocast/web-crawler';
+import { KEY_READ_FAILED } from './failure.js';
 import { pastRateLimit, RATE_WAIT_MAX_MS } from './hive-core.js';
 import type { Notifier } from './notify.js';
 
@@ -87,7 +88,7 @@ export function createHiveKeysTransport(env: NodeJS.ProcessEnv = process.env, lo
       try {
         body = await post('/v1/keys.read', { names, host });
       } catch (error) {
-        const failure = `하이브에서 키를 읽지 못했다 — ${(error as Error).message}`;
+        const failure = `${KEY_READ_FAILED} — ${(error as Error).message}`;
         log(failure);
         throw new Error(failure);
       }
