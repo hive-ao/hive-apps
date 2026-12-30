@@ -8,4 +8,10 @@ cd "$(dirname "$0")/.."
 [ -n "${HIVE_APP_ORIGIN:-}" ] && export VIDEO_ALLOWED_ORIGINS="$HIVE_APP_ORIGIN"
 [ -n "${HIVE_APP_API:-}" ] && export VIDEO_NOTIFY_URL="${HIVE_APP_API%/}/v1/notify"
 [ -n "${HIVE_APP_TOKEN:-}" ] && export VIDEO_NOTIFY_TOKEN="$HIVE_APP_TOKEN"
+# 하이브 안에서는 콘솔·코어 두 프로세스로 돈다 — 연결 프로그램이 앱 API로 워커의 코어를 잇는다. 밖에서는 한 프로세스다.
+unset VIDEO_CORE_COMMAND
+if [ -n "${HIVE_APP_API:-}" ]; then
+  VIDEO_CORE_COMMAND="$(node -e 'process.stdout.write(JSON.stringify([process.execPath, process.argv[1]]))' "$PWD/scripts/core-link.mjs")"
+  export VIDEO_CORE_COMMAND
+fi
 exec bin/video mcp --with-http --base .

@@ -1,7 +1,7 @@
 {
   "id": "autocastify-video",
   "name": "영상 편집기",
-  "contract": 1,
+  "contract": 3,
   "run": {
     "command": "scripts/hive-app.sh"
   },
@@ -9,11 +9,23 @@
     "path": "/",
     "icon": "camera"
   },
+  "core": {
+    "command": "./core.sh",
+    "requires": [
+      "ffmpeg"
+    ],
+    "check": [
+      "./core.sh",
+      "--check"
+    ]
+  },
   "requires": [
-    "ffmpeg"
+    "ffmpeg",
+    "node"
   ],
   "permissions": [
-    "notify"
+    "notify",
+    "core"
   ],
   "actions_write": [
     "render_submit",

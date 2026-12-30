@@ -18,7 +18,7 @@ hivectl app install --from github:hive-ao/hive-apps --app composer --tag-prefix 
 
 🔴 태그를 직접 적지(`@태그`) 않는다 — 접두가 저장되지 않아 `app update`가 다른 앱의 릴리스를 따라간다. 업데이트는 `hivectl app update <id>`.
 
-영상 편집기는 `ffmpeg`(`ffprobe` 포함), 웹수집기는 node와 Chrome, 작곡은 node가 있어야 한다. 영상 묶음은 darwin-arm64·linux-amd64뿐이다.
+영상 편집기는 `ffmpeg`(`ffprobe` 포함)와 node, 웹수집기는 node와 Chrome, 작곡은 node가 있어야 한다. 영상 묶음은 darwin-arm64·linux-amd64뿐이고, 워커에서 렌더하려면 그 워커에 편집기 코어를 깐다(`hivectl app core install autocastify-video --worker <이름>`, 워커에는 `ffmpeg`가 있어야 한다).
 
 작곡은 설치한 뒤 하이브 작곡 화면의 옆 대화에 「잔잔한 피아노곡, 후렴은 밝게」처럼 시키면 곡이 생긴다.
 
