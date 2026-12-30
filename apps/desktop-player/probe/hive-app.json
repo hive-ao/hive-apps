@@ -1,0 +1,13 @@
+{
+  "id": "desktop-probe",
+  "name": "화면 조작 실측",
+  "description": "데스크톱 재생기의 손이 하이브 워커에서 권한을 갖고 화면을 다루는지 재는 도구",
+  "contract": 3,
+  "version": "0.1.0",
+  "run": { "command": "node", "args": ["server.mjs"] },
+  "core": { "command": "./core.mjs", "requires": ["node"] },
+  "permissions": ["core"],
+  "requires": ["node"],
+  "keys": [],
+  "actions_write": ["probe.press", "probe.type", "probe.password"]
+}

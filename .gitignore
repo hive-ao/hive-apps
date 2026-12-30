@@ -2,3 +2,4 @@ node_modules/
 dist/
 *.tsbuildinfo
 apps/web-crawler/upstream/
+apps/desktop-player/probe/build/
