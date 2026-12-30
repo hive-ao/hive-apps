@@ -11,6 +11,10 @@ import { dirname, join, relative, resolve, sep } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 
+// 모델을 부르는 것은 콘솔뿐이다 — 여기서 띄우는 프로그램에는 모델 키를 넘기지 않는다.
+delete process.env.VIDEO_EDITOR_API_KEY;
+delete process.env.ANTHROPIC_API_KEY;
+
 const PROTOCOL = 1;
 const POLL_MS = 1000; // core.status는 도는 렌더를 모두 합쳐 1초에 한 번
 const HANDSHAKE_MS = 30_000;

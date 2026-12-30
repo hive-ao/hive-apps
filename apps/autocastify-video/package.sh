@@ -36,7 +36,7 @@ manifest = json.load(open(src, encoding="utf-8"))
 manifest["version"] = version
 json.dump(manifest, open(dst, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
 PY
-cp "$here/hive-app.sh" "$here/core-link.mjs" "$stage/scripts/"
+cp "$here/hive-app.sh" "$here/core-link.mjs" "$here/editor-key.mjs" "$stage/scripts/"
 chmod 755 "$stage/scripts/hive-app.sh" "$stage/bin/video"
 
 python3 -I "$root/scripts/zip-bundle.py" "$stage" "$root/dist/$name.zip"

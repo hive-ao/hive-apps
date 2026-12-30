@@ -13,5 +13,9 @@ unset VIDEO_CORE_COMMAND
 if [ -n "${HIVE_APP_API:-}" ]; then
   VIDEO_CORE_COMMAND="$(node -e 'process.stdout.write(JSON.stringify([process.execPath, process.argv[1]]))' "$PWD/scripts/core-link.mjs")"
   export VIDEO_CORE_COMMAND
+  # 편집기 채팅의 모델 키 — 본체가 시작할 때만 읽어, 바꾼 키는 앱을 다시 시작해야 쓰인다. 값은 환경 값으로만 넘긴다.
+  model_key="$(node "$PWD/scripts/editor-key.mjs" || true)"
+  [ -n "$model_key" ] && export VIDEO_EDITOR_API_KEY="$model_key"
+  unset model_key
 fi
 exec bin/video mcp --with-http --base .

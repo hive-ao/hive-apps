@@ -20,6 +20,8 @@ hivectl app install --from github:hive-ao/hive-apps --app composer --tag-prefix 
 
 영상 편집기는 `ffmpeg`(`ffprobe` 포함)와 node, 웹수집기는 node와 Chrome, 작곡은 node가 있어야 한다. 영상 묶음은 darwin-arm64·linux-amd64뿐이고, 워커에서 렌더하려면 그 워커에 편집기 코어를 깐다(`hivectl app core install autocastify-video --worker <이름>`, 워커에는 `ffmpeg`가 있어야 한다).
 
+영상 편집기 채팅에 쓸 모델 API 키는 하이브 설정의 「키」에서 이 앱 범위에 `VIDEO_EDITOR_API_KEY`로 넣는다. 키를 넣거나 바꾼 뒤에는 앱을 다시 시작해야 쓰인다. 키가 없어도 미리보기·렌더·MCP는 그대로 된다.
+
 작곡은 설치한 뒤 하이브 작곡 화면의 옆 대화에 「잔잔한 피아노곡, 후렴은 밝게」처럼 시키면 곡이 생긴다.
 
 ## 새 버전 내기

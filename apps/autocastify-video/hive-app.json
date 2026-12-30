@@ -23,9 +23,13 @@
     "ffmpeg",
     "node"
   ],
+  "keys": [
+    "VIDEO_EDITOR_API_KEY"
+  ],
   "permissions": [
     "notify",
-    "core"
+    "core",
+    "keys.read"
   ],
   "actions_write": [
     "render_submit",
