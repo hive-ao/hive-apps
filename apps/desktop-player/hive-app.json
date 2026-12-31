@@ -1,0 +1,13 @@
+{
+  "id": "desktop-player",
+  "name": "데스크톱 재생기",
+  "description": "운영체제 앱의 화면 조작을 시나리오로 남겨 모델 없이 다시 돌린다. 앱과 PC의 짝·보내기와 지우기·키 사용은 처음 한 번 사람이 허락한다. 처음이면 guide 동작을 먼저 부른다.",
+  "contract": 3,
+  "version": "0.1.0",
+  "run": { "command": "node", "args": ["console/server.mjs"] },
+  "core": { "command": "./core.mjs", "requires": ["node"] },
+  "permissions": ["core", "notify", "decision.raise", "keys.read", "keys.request"],
+  "keys": ["DESKTOP_*"],
+  "actions_write": ["scenario_delete", "on_decision"],
+  "requires": ["node"]
+}
