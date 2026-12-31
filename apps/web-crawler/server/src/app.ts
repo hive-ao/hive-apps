@@ -53,6 +53,9 @@ function assertNotify(notify: unknown): void {
 
 const WORKERS_CACHE_MS = 10_000;
 
+/** `profile_delete`의 `warning`에 그대로 적어야 하는 글 — 하이브의 허락 글은 인자만 보여 주므로 사람이 인자에서 읽는다. */
+export const PROFILE_DELETE_WARNING = '이 프로필의 로그인이 사라지고 되살릴 수 없다';
+
 /** 설정이 안 적으면 쓰는 값 — 수집기는 둘 다 없어도 돈다. 설정이 짧아지도록 파싱 전에 채운다(`config_schema`도 필수로 적지 않는다). */
 export const CONFIG_DEFAULTS = { timeout: 30000, maxConcurrency: 1 } as const;
 
@@ -500,6 +503,41 @@ export class App {
       return (await core.run({ type: 'profile_list', id })).value as { profile: string; size_mb: number }[];
     } finally {
       core.release(id);
+    }
+  }
+
+  /** `worker`(비우면 기본 워커)의 PC 이름. 하이브 밖이면 undefined. */
+  async workerName(worker?: string): Promise<string | undefined> {
+    if (this.hive === undefined) return undefined;
+    const id = await this.placeWorker(worker);
+    return (await this.hiveWorkers()).find((w) => w.id === id)?.name;
+  }
+
+  /**
+   * 고른 PC의 프로필 하나를 지운다. 🔴 되살릴 수 없다 — PC는 이름으로만 받고, 수집·세션과 같은 잠금을 잡지 못하면 기다리지 않고 거절한다.
+   * 하이브 밖에서는 이 PC뿐이라 `worker`를 비워 준다.
+   */
+  async profileDelete(input: { profile: string; worker: string; size_mb: number; warning: string }): Promise<{ profile: string; worker?: string; size_mb: number; deleted: true }> {
+    const { profile, worker, size_mb, warning } = input;
+    assertProfileName(profile);
+    if (warning !== PROFILE_DELETE_WARNING) throw new InputError(`warning에는 「${PROFILE_DELETE_WARNING}」를 그대로 적는다`);
+    let chosen: string | undefined;
+    if (this.hive === undefined) chosen = worker === '' ? undefined : worker;
+    else {
+      const list = await this.hiveWorkers();
+      const named = list.filter((w) => w.name === worker);
+      if (named.length !== 1) throw new InputError(`worker에는 PC 이름을 적는다(비우거나 id로 주지 않는다): ${list.map((w) => w.name).join(', ')}`);
+      chosen = named[0]!.id;
+    }
+    const { core, release } = await this.runner.place(chosen, (placed) => ({ core: this.coreFor(placed), release: this.runner.acquireProfile(placed, profile) }));
+    if (release === undefined) throw profileBusy(profile);
+    const id = randomUUID();
+    try {
+      const deleted = (await core.run({ type: 'profile_delete', id, profile, size_mb })).value as { profile: string; size_mb: number };
+      return { ...deleted, ...(this.hive === undefined ? {} : { worker }), deleted: true };
+    } finally {
+      core.release(id);
+      release();
     }
   }
 

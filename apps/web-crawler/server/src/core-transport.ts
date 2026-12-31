@@ -129,7 +129,7 @@ export class CoreFailure extends Error {
 }
 
 export type CoreDone = Extract<FromCore, { type: 'done' }>;
-export type CoreRequest = Extract<ToCore, { type: 'crawl' | 'try' | 'profile_open' | 'profile_act' | 'profile_close' | 'profile_list' }>;
+export type CoreRequest = Extract<ToCore, { type: 'crawl' | 'try' | 'profile_open' | 'profile_act' | 'profile_close' | 'profile_list' | 'profile_delete' }>;
 
 export interface CoreClientOptions {
   transport: CoreTransport;

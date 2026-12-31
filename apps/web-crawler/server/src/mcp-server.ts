@@ -7,7 +7,7 @@ import { dirname } from 'node:path';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { buildWebCrawlerConfigJsonSchema } from '@autocast/web-crawler';
 import { z } from 'zod';
-import { App, CONFIG_DEFAULTS, InputError, type JobView } from './app.js';
+import { App, CONFIG_DEFAULTS, InputError, type JobView, PROFILE_DELETE_WARNING } from './app.js';
 import { CrawlFailure } from './errors.js';
 import { classifyFailure, FAILURE_HINTS } from './failure.js';
 import { clipCell, HEAD_ROWS, VOLATILE_TTL_MS, type FullResult } from './job-runner.js';
@@ -120,7 +120,7 @@ function contractFail(error: unknown) {
 }
 
 /** 쓰기 동작의 이름이다 — `hive-app.json`의 `actions_write`와 같아야 한다(시험이 대조한다). */
-export const WRITE_TOOLS = ['save_config', 'collect_save', 'profile_open', 'profile_act', 'profile_close'] as const;
+export const WRITE_TOOLS = ['save_config', 'collect_save', 'profile_open', 'profile_act', 'profile_close', 'profile_delete'] as const;
 
 /**
  * 수집 도구를 노출하는 MCP 서버를 만든다 — 이름·꼴은 하이브 동작 계약 v0을 따른다.
@@ -337,8 +337,12 @@ export function createCrawlerMcpServer(app: App): McpServer {
 
   server.registerTool(
     'profile_list',
-    { annotations: { readOnlyHint: true }, title: '로그인 프로필 목록', description: '고른 PC의 로그인 프로필 이름과 크기(MB)만 낸다. 내용은 보이지 않는다.', inputSchema: { worker: z.string().optional().describe(PROFILE_WORKER) } },
-    async ({ worker }) => contractAsync(async () => ({ profiles: await app.listProfiles(worker) })),
+    { annotations: { readOnlyHint: true }, title: '로그인 프로필 목록', description: '고른 PC의 이름(worker)과 로그인 프로필 이름·크기(MB)만 낸다. 내용은 보이지 않는다.', inputSchema: { worker: z.string().optional().describe(PROFILE_WORKER) } },
+    async ({ worker }) =>
+      contractAsync(async () => {
+        const name = await app.workerName(worker);
+        return { ...(name === undefined ? {} : { worker: name }), profiles: await app.listProfiles(worker) };
+      }),
   );
 
   server.registerTool(
@@ -347,10 +351,27 @@ export function createCrawlerMcpServer(app: App): McpServer {
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
       title: '로그인 프로필 브라우저 열기',
       description:
-        '🔴 로그인을 한 걸음씩 풀 때 쓴다 — 프로필(이름만, 데이터 폴더/profiles/<이름>)로 브라우저를 열고 {profile_session_id}를 돌려준다. url을 주면 거기로 간다. 수집이 그 프로필을 쓰는 중이면 app_busy. 열고 오래(기본 10분) 안 쓰면 스스로 닫힌다. 다 풀면 profile_close로 닫아야 로그인이 프로필에 남아 같은 프로필의 수집이 이어 쓴다(만료가 있는 쿠키만 남는다). 프로필 삭제 동작은 없다 — 지우려면 사람이 데이터 폴더에서 지운다.',
+        '🔴 로그인을 한 걸음씩 풀 때 쓴다 — 프로필(이름만, 데이터 폴더/profiles/<이름>)로 브라우저를 열고 {profile_session_id}를 돌려준다. url을 주면 거기로 간다. 수집이 그 프로필을 쓰는 중이면 app_busy. 열고 오래(기본 10분) 안 쓰면 스스로 닫힌다. 다 풀면 profile_close로 닫아야 로그인이 프로필에 남아 같은 프로필의 수집이 이어 쓴다(만료가 있는 쿠키만 남는다). 프로필을 지우는 것은 profile_delete다.',
       inputSchema: { profile: z.string().describe('프로필 이름 — 영문·숫자·_.- (경로 문자 불가)'), url: z.string().optional(), headed: z.boolean().optional().describe('창을 띄운다(사람이 직접 풀 때). 표시 장치가 없으면 실패한다'), worker: z.string().optional().describe(PROFILE_WORKER) },
     },
     async (input) => contractAsync(() => app.profileOpen({ profile: input.profile, ...(input.url === undefined ? {} : { url: input.url }), ...(input.headed === undefined ? {} : { headed: input.headed }), ...(input.worker === undefined ? {} : { worker: input.worker }) })),
+  );
+
+  server.registerTool(
+    'profile_delete',
+    {
+      annotations: { readOnlyHint: false, destructiveHint: true },
+      title: '로그인 프로필 지우기',
+      description:
+        '🔴 고른 PC의 로그인 프로필 하나를 지운다. 그 로그인은 되살릴 수 없다. 먼저 profile_list로 PC 이름과 크기를 보고 그 값을 그대로 넣는다. 지금 크기가 size_mb와 다르면 지우지 않는다. 수집이나 세션이 쓰는 중이면 app_busy.',
+      inputSchema: {
+        profile: z.string().describe('지울 프로필 이름'),
+        worker: z.string().describe('프로필이 있는 PC의 이름(id 불가). 하이브 밖에서는 빈 글'),
+        size_mb: z.number().describe('profile_list가 낸 크기(MB)'),
+        warning: z.string().describe(`다음 글을 그대로: ${PROFILE_DELETE_WARNING}`),
+      },
+    },
+    async (input) => contractAsync(() => app.profileDelete(input)),
   );
 
   server.registerTool(

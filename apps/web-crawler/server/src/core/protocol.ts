@@ -8,7 +8,7 @@ import type { FailureKind } from '../failure.js';
 import type { ProfileAct } from '../profile-sessions.js';
 
 /** 통로 줄의 뜻이 바뀌면 올린다. */
-export const PROTOCOL = 2;
+export const PROTOCOL = 3;
 
 declare const __CRAWLER_VERSION__: string | undefined;
 /** 앱 판 — 묶음(`pack.mjs`)이 콘솔과 코어에 같은 값을 박는다. */
@@ -34,6 +34,8 @@ export type ToCore =
   | { type: 'profile_act'; id: string; profile_session_id: string; act: ProfileAct }
   | { type: 'profile_close'; id: string; profile_session_id: string }
   | { type: 'profile_list'; id: string }
+  /** `size_mb`는 허락받은 크기다 — 지금 크기가 다르면 지우지 않는다. */
+  | { type: 'profile_delete'; id: string; profile: string; size_mb: number }
   | { type: 'cancel'; id: string }
   | { type: 'answer'; ask: string; value?: unknown; error?: { message: string; code?: string } }
   | { type: 'collected'; id: string }
@@ -60,7 +62,7 @@ export function encodeLine(message: ToCore | FromCore): string {
 }
 
 const FROM_CORE = new Set<string>(['ready', 'ask', 'login_failed', 'paused', 'profile_closed', 'done', 'failed', 'fatal']);
-const TO_CORE = new Set<string>(['hello', 'crawl', 'try', 'profile_open', 'profile_act', 'profile_close', 'profile_list', 'cancel', 'answer', 'collected', 'paused']);
+const TO_CORE = new Set<string>(['hello', 'crawl', 'try', 'profile_open', 'profile_act', 'profile_close', 'profile_list', 'profile_delete', 'cancel', 'answer', 'collected', 'paused']);
 
 /** 줄을 읽는다. 모르는 종류는 버리지 않고 던진다 — 받는 쪽이 그 일을 실패시킨다. */
 function decode(line: string, known: Set<string>): { type: string } {

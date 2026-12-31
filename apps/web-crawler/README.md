@@ -94,7 +94,7 @@ node server/dist/main.js mcp --with-http  # stdio MCP + HTTP (하이브 앱이 �
 
 ### 워커와 권한
 
-- 수집할 PC는 설정 `worker`(하이브 워커 id나 이름)로 정한다. 비우면 하이브에 정해 둔 이 앱의 기본 워커, 안 정했으면 메인이다. 프로필 동작(`profile_open`·`profile_list`)도 `worker`를 받는다.
+- 수집할 PC는 설정 `worker`(하이브 워커 id나 이름)로 정한다. 비우면 하이브에 정해 둔 이 앱의 기본 워커, 안 정했으면 메인이다. 프로필 동작(`profile_open`·`profile_list`)도 `worker`를 받는다. `profile_delete`만은 `worker`가 필수이고 PC 이름만 받는다.
 - 서브 워커에는 코어를 먼저 깐다: `hivectl app core install web-crawler --worker <이름>`. 그 PC에 node와 Chrome이 있어야 한다. 로그인 프로필은 워커마다 따로라 새 워커에서는 다시 로그인한다.
 - 코어가 없거나 꺼졌거나 판이 다른 워커를 고른 수집은 그 까닭으로 실패하고 다른 워커로 옮기지 않는다. 링크가 잠깐 끊기면 이어서 돌고, 통로가 닫히면 실패한다(스스로 다시 돌리지 않는다).
 - 설정·결과·받은 파일은 어느 워커든 앱 데이터 폴더에 남는다.
@@ -163,12 +163,13 @@ node server/dist/main.js mcp --with-http  # stdio MCP + HTTP (하이브 앱이 �
 | `result_page {job_id, offset, limit≤200}` | 읽기 | 행을 쪽으로 읽는다. 설정이 `captureFormState: true`면 화면의 조회 조건 `form_state[]`도 낸다 |
 | `job_cancel {job_id}` | 읽기 | 끝나지 않은 작업 취소(도는 작업은 결과를 버린다) |
 | `extract_script`·`submit_extraction` | 읽기 | 사람 브라우저 길 |
-| `profile_list {worker?}` | 읽기 | 프로필 이름·크기 |
+| `profile_list {worker?}` | 읽기 | PC 이름(`worker`, 하이브에서만)과 프로필 이름·크기 |
 | `profile_open {profile, url?, headed?, worker?}` | **쓰기** | 로그인 프로필 브라우저를 연다 → `{profile_session_id}` |
 | `profile_act {profile_session_id, act, …}` | **쓰기** | `click`·`type`·`key`·`goto`·`read` 한 걸음 |
 | `profile_close {profile_session_id}` | **쓰기** | 닫는다 — 닫아야 로그인이 프로필에 남는다 |
+| `profile_delete {profile, worker, size_mb, warning}` | **쓰기** | 고른 PC의 프로필 하나를 지운다(되살릴 수 없다). 인자 넷이 모두 필수다 |
 
-`cause`는 `invalid_config`·`structure_changed`·`login_required`·`captcha`·`blocked`·`timeout`·`cancelled`·`not_found`와 그 밖의 오류 `error`다(`app_busy`는 아직 안 낸다). `job_result`의 `pages`는 수집기가 쪽 수를 돌려주지 않아 `null`이다. `hive-app.json`의 `actions_write`가 쓰기 다섯(`save_config`·`collect_save`·`profile_open`·`profile_act`·`profile_close`)을 표시한다. `cause`에 `app_busy`도 낸다(프로필 잠금).
+`cause`는 `invalid_config`·`structure_changed`·`login_required`·`captcha`·`blocked`·`timeout`·`cancelled`·`not_found`와 그 밖의 오류 `error`다(`app_busy`는 아직 안 낸다). `job_result`의 `pages`는 수집기가 쪽 수를 돌려주지 않아 `null`이다. `hive-app.json`의 `actions_write`가 쓰기 여섯(`save_config`·`collect_save`·`profile_open`·`profile_act`·`profile_close`·`profile_delete`)을 표시한다. `cause`에 `app_busy`도 낸다(프로필 잠금).
 
 ### 로그인 프로필 동작
 
@@ -180,4 +181,4 @@ node server/dist/main.js mcp --with-http  # stdio MCP + HTTP (하이브 앱이 �
 - `read`는 지금 화면의 제목·주소·보이는 글(앞 1500자)·조작할 수 있는 요소 30개(선택자 힌트·종류·글)만 낸다. 입력 칸에 든 값은 읽지 않는다. `goto`·`open`의 주소는 수집과 같은 안전 검사를 거친다(사설·로컬 주소는 막힘).
 - **자동 닫기** — 열고 안 쓰면 닫는다. 기본 **10분**, 환경 변수 `CRAWLER_PROFILE_IDLE_MINUTES`(분)로 바꾼다. 근거(추정): AI가 로그인을 몇 걸음으로 푸는 데는 몇 분이면 되고 사람이 캡차를 풀어 주는 시간을 넉넉히 줘도, Chrome 하나가 메모리 300~500MB를 쥐므로 오래 두지 않는다.
 - 🔴 **로그인이 이어지는 것은 만료가 있는 쿠키(로그인 유지)뿐이다.** 세션 쿠키(만료 없음)는 브라우저를 닫으면 프로필에 남지 않는다.
-- **프로필 삭제 동작은 없다**(지우면 되돌릴 수 없다). 지우려면 사람이 데이터 폴더의 `profiles/<이름>` 폴더를 직접 지운다(위치는 위 「설정」의 `CRAWLER_DATA_DIR`).
+- **지우기** — `profile_delete`는 프로필 하나를 지운다. 🔴 그 로그인은 되살릴 수 없다. 하이브의 허락 글은 인자만 보여 주므로 넷을 모두 받는다: `profile`, `worker`(PC **이름** — 비우거나 id로 주면 거절하고 이름을 알려 준다. 하이브 밖에서는 빈 글), `size_mb`(`profile_list`가 낸 크기 — 지금 크기와 다르면 지우지 않는다), `warning`(`이 프로필의 로그인이 사라지고 되살릴 수 없다`). 수집이 쓰는 중이거나 세션이 열려 있으면 기다리지 않고 `app_busy`다. 폴더가 심볼릭 링크면 지우지 않는다. 오래 안 쓴 프로필을 스스로 지우지는 않는다.

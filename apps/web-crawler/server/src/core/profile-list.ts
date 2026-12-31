@@ -20,12 +20,15 @@ function dirSize(dir: string): number {
   return total;
 }
 
+/** 프로필 폴더의 크기(MB, 소수 첫째 자리) — 목록과 지우기가 같은 값을 쓴다. */
+export const profileSizeMb = (dir: string): number => Math.round((dirSize(dir) / 1024 / 1024) * 10) / 10;
+
 /** 데이터 폴더 아래 프로필의 이름과 크기(MB)만 낸다 — 내용은 보이지 않는다. */
 export function listProfileDirs(dataDir: string): { profile: string; size_mb: number }[] {
   const root = join(dataDir, DATA_LAYOUT.profiles);
   if (!existsSync(root)) return [];
   return readdirSync(root, { withFileTypes: true })
     .filter((entry) => entry.isDirectory())
-    .map((entry) => ({ profile: entry.name, size_mb: Math.round((dirSize(join(root, entry.name)) / 1024 / 1024) * 10) / 10 }))
+    .map((entry) => ({ profile: entry.name, size_mb: profileSizeMb(join(root, entry.name)) }))
     .sort((a, b) => a.profile.localeCompare(b.profile));
 }

@@ -5,8 +5,8 @@
  * @since 2026-12-29
  */
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
-import { join, relative, sep } from 'node:path';
+import { existsSync, lstatSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join, relative, sep } from 'node:path';
 import { ChromeNotFoundError, SecretError, setDefaultSecretResolver, type SecretResolver } from '@autocast/browser';
 import {
   applyArgsToUrl,
@@ -24,10 +24,10 @@ import { resolveProfileDir } from '../data-dir.js';
 import { InputError } from '../errors.js';
 import { classifyFailure, judgeResults } from '../failure.js';
 import { downloadFiles, downloadKeys } from '../file-download.js';
-import { ProfileSessions } from '../profile-sessions.js';
+import { assertProfileName, profileBusy, ProfileSessions } from '../profile-sessions.js';
 import { CancellableLauncher, CookieCapturingLauncher, PipedLauncher } from './launchers.js';
 import { keepPause } from './pauses.js';
-import { listProfileDirs } from './profile-list.js';
+import { listProfileDirs, profileSizeMb } from './profile-list.js';
 import { RESULT_FILE, type AskRequest, type FromCore, type ToCore } from './protocol.js';
 
 /** 수집을 돌리는 함수다. `launcher`를 주면 그것으로 브라우저를 띄운다. */
@@ -57,6 +57,8 @@ export interface Core {
 interface Running {
   abort: AbortController;
   launcher?: CancellableLauncher;
+  /** 이 일이 쓰는 프로필 폴더. */
+  profileDir?: string;
   done: Promise<void>;
 }
 
@@ -151,8 +153,31 @@ export function createCore(options: CoreOptions, send: (message: FromCore) => vo
     }
   }
 
-  function start(id: string, work: (job: Running) => Promise<void>): void {
-    const job: Running = { abort: new AbortController(), done: Promise.resolve() };
+  /**
+   * 프로필 폴더 하나를 지운다 — 🔴 되살릴 수 없다. 이름이 글자까지 같은 진짜 폴더이고 크기가 허락받은 값일 때만 지운다.
+   * 검사부터 지우기까지 동기다 — 그 사이에 다른 줄이 끼지 않는다.
+   */
+  function deleteProfile(profile: string, sizeMb: number): { profile: string; size_mb: number } {
+    assertProfileName(profile);
+    const dir = resolveProfileDir(options.dataDir, profile);
+    // 파일 시스템이 대소문자를 안 가리면 다른 이름으로도 열린다 — 잠금은 이름으로 잡으므로 목록의 이름과 맞춘다.
+    const root = dirname(dir);
+    const known = existsSync(root) && readdirSync(root).includes(profile);
+    if (!known) throw new InputError(`프로필이 없다: ${profile}`, 'not_found', 'profile_list로 이름을 확인한다');
+    const stat = lstatSync(dir);
+    if (stat.isSymbolicLink()) throw new InputError(`프로필 ${profile}의 폴더가 심볼릭 링크라 지우지 않는다`);
+    if (!stat.isDirectory()) throw new InputError(`프로필 ${profile}은(는) 폴더가 아니라 지우지 않는다`);
+    // 시험 수집은 콘솔의 잠금 없이 프로필을 쓴다 — 도는 일과 열린 세션을 여기서도 본다.
+    const same = dir.toLowerCase();
+    if (profiles.isOpen(profile) || [...running.values()].some((job) => job.profileDir?.toLowerCase() === same)) throw profileBusy(profile);
+    const current = profileSizeMb(dir);
+    if (current !== sizeMb) throw new InputError(`프로필 ${profile}의 지금 크기는 ${current}MB라 허락받은 ${sizeMb}MB와 다르다 — 지우지 않았다`, 'invalid_config', '그 뒤에 다시 쓰였다. profile_list로 다시 보고 허락을 받는다');
+    rmSync(dir, { recursive: true });
+    return { profile, size_mb: current };
+  }
+
+  function start(id: string, work: (job: Running) => Promise<void>, profile: string | null): void {
+    const job: Running = { abort: new AbortController(), done: Promise.resolve(), ...(profile ? { profileDir: resolveProfileDir(options.dataDir, profile) } : {}) };
     running.set(id, job);
     job.done = work(job).finally(() => running.delete(id));
   }
@@ -186,9 +211,9 @@ export function createCore(options: CoreOptions, send: (message: FromCore) => vo
     receive(message) {
       switch (message.type) {
         case 'crawl':
-          return start(message.id, (job) => crawl(message.id, message.config, message.profile, job));
+          return start(message.id, (job) => crawl(message.id, message.config, message.profile, job), message.profile);
         case 'try':
-          return start(message.id, (job) => tryCrawl(message.id, message.config, message.args, message.profile, job));
+          return start(message.id, (job) => tryCrawl(message.id, message.config, message.args, message.profile, job), message.profile);
         case 'cancel':
           return void cancel(message.id);
         case 'collected':
@@ -209,6 +234,8 @@ export function createCore(options: CoreOptions, send: (message: FromCore) => vo
           return reply(message.id, () => profiles.close(message.profile_session_id));
         case 'profile_list':
           return reply(message.id, () => listProfileDirs(options.dataDir));
+        case 'profile_delete':
+          return reply(message.id, () => deleteProfile(message.profile, message.size_mb));
         case 'paused':
           return keepPause(options.env.AUTOCAST_OUTBOUND_PAUSES_FILE, message);
         case 'hello':

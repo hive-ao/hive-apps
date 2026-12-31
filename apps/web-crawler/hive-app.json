@@ -39,7 +39,8 @@
     "collect_save",
     "profile_open",
     "profile_act",
-    "profile_close"
+    "profile_close",
+    "profile_delete"
   ],
   "requires": [
     "node"

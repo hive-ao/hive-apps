@@ -81,6 +81,8 @@ export function parseProfileIdleMs(raw: string | undefined): number {
  */
 export class ProfileSessions {
   private readonly sessions = new Map<string, Session>();
+  /** 브라우저를 띄우는 중이라 아직 `sessions`에 없는 프로필 이름. */
+  private readonly opening = new Set<string>();
   private readonly launcher: BrowserLauncher;
   private readonly idleMs: number;
   private readonly isSafe: (url: string) => Promise<boolean>;
@@ -103,6 +105,7 @@ export class ProfileSessions {
     const release = this.options.acquireProfile(profile);
     if (release === undefined) throw profileBusy(profile);
     let browser: CrawlerBrowser | undefined;
+    this.opening.add(profile);
     try {
       const userDataDir = resolveProfileDir(this.options.dataDir, profile);
       mkdirSync(userDataDir, { recursive: true });
@@ -137,6 +140,8 @@ export class ProfileSessions {
       release();
       if (error instanceof InputError) throw error;
       throw new InputError(`프로필 브라우저를 열지 못했다: ${error instanceof Error ? error.message : String(error)}`, 'invalid_config', headedHint(input.headed));
+    } finally {
+      this.opening.delete(profile);
     }
   }
 
@@ -230,6 +235,12 @@ export class ProfileSessions {
   /** 열린 세션을 모두 닫는다(서버 종료용). */
   async closeAll(): Promise<void> {
     await Promise.all([...this.sessions.values()].map((s) => this.shutdown(s)));
+  }
+
+  /** 그 프로필의 세션이 열려 있거나 여는 중이면 `true` — 지우기가 본다. 대소문자는 가리지 않는다. */
+  isOpen(profile: string): boolean {
+    const same = profile.toLowerCase();
+    return [...this.opening, ...[...this.sessions.values()].map((s) => s.profile)].some((name) => name.toLowerCase() === same);
   }
 
   private get(id: string): Session {
