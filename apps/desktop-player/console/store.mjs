@@ -62,6 +62,10 @@ export function createStore(root) {
     runs: () => readdirSync(dir('runs')).filter((f) => f.endsWith('.json')).map((f) => readJson(join(dir('runs'), f))),
     run: (id) => readJson(join(dir('runs'), `${checkId(id, '실행')}.json`)),
     saveRun: (run) => writeJson(join(dir('runs'), `${checkId(run.id, '실행')}.json`), run),
+    deleteRun(id) {
+      rmSync(join(dir('runs'), `${checkId(id, '실행')}.json`), { force: true });
+      rmSync(join(dir('runs'), id), { recursive: true, force: true });
+    },
     saveShot(runId, index, data) {
       const path = join(dir('runs', checkId(runId, '실행')), `${index}.png`);
       write(path, data);

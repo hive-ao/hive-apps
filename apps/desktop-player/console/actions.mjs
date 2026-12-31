@@ -105,7 +105,11 @@ export function createActions({ api, dataDir, idleMs }) {
       required: ['id'],
       run: ({ id }) => {
         mustScenario(id);
+        const runs = store.runs().filter((run) => run.scenarioId === id);
+        if (runs.some((run) => run.state === 'running')) throw new Error('재생 중인 시나리오는 지울 수 없다 — 먼저 멈춘다');
         store.deleteScenario(id);
+        // 실행 기록의 화면 그림에는 사람의 내용이 담길 수 있어 함께 지운다.
+        for (const run of runs) store.deleteRun(run.id);
         return { deleted: id };
       },
     },

@@ -7,6 +7,7 @@
 import { createInterface } from 'node:readline';
 import { createActions } from './actions.mjs';
 import { api } from './api.mjs';
+import { startScreen } from './screen.mjs';
 
 const actions = createActions({
   api,
@@ -48,6 +49,9 @@ async function handle({ id, method, params }) {
   }
   return send({ id, error: { code: -32601, message: '모르는 메서드' } });
 }
+
+const port = Number(process.env.HIVE_APP_PORT);
+if (port) await startScreen({ port, origin: process.env.HIVE_APP_ORIGIN, actions, api });
 
 createInterface({ input: process.stdin })
   .on('line', (line) => { if (line.trim()) void handle(JSON.parse(line)); })

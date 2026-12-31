@@ -21,6 +21,7 @@ rmSync(out, { recursive: true, force: true });
 mkdirSync(out, { recursive: true });
 cpSync(join(app, 'hive-app.json'), join(out, 'hive-app.json'));
 cpSync(join(app, 'console'), join(out, 'console'), { recursive: true, filter: (path) => !path.endsWith('make-install.mjs') });
+cpSync(join(app, 'ui'), join(out, 'ui'), { recursive: true });
 
 if (existsSync(join(app, 'core', 'core.mjs'))) {
   mkdirSync(core, { recursive: true });

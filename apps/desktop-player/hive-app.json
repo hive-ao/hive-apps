@@ -5,6 +5,7 @@
   "contract": 3,
   "version": "0.1.0",
   "run": { "command": "node", "args": ["console/server.mjs"] },
+  "ui": { "path": "/" },
   "core": { "command": "./core.mjs", "requires": ["node"] },
   "permissions": ["core", "notify", "decision.raise", "keys.read", "keys.request"],
   "keys": ["DESKTOP_*"],

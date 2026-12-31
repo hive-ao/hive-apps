@@ -1,0 +1,59 @@
+<!doctype html>
+<!--
+@author Seok Kyun. Choi.
+@since 2026-12-31
+-->
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>데스크톱 재생기</title>
+<style>
+:root{color-scheme:light;--background:oklch(.985 .002 247);--foreground:oklch(.21 .03 264);--card:oklch(1 0 0);--primary:oklch(.55 .2 264);--primary-foreground:oklch(.985 0 0);--muted:oklch(.96 .005 247);--muted-foreground:oklch(.5 .02 257);--border:oklch(.9 .006 247);--success:oklch(.5 .14 149);--danger:oklch(.54 .2 27);--radius:.5rem}
+@media(prefers-color-scheme:dark){:root{color-scheme:dark;--background:oklch(.17 .02 264);--foreground:oklch(.97 .003 247);--card:oklch(.21 .025 264);--primary:oklch(.68 .17 264);--primary-foreground:oklch(.17 .02 264);--muted:oklch(.27 .025 264);--muted-foreground:oklch(.72 .02 257);--border:oklch(.32 .02 264);--success:oklch(.75 .15 149);--danger:oklch(.72 .17 25)}}
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{margin:0;height:100dvh;display:grid;grid-template:auto minmax(0,1fr)/232px minmax(0,1fr);background:var(--background);color:var(--foreground);font:13px/1.5 system-ui,"Apple SD Gothic Neo","Noto Sans KR",sans-serif}
+button,select{font:inherit;color:inherit;background:var(--card);border:1px solid var(--border);border-radius:calc(var(--radius) - 2px);height:32px;padding:0 12px;cursor:pointer;white-space:nowrap}
+button:focus-visible,select:focus-visible{outline:2px solid var(--primary);outline-offset:1px}
+button.go{background:var(--primary);color:var(--primary-foreground);border-color:var(--primary);font-weight:600}
+button.halt{background:var(--danger);color:var(--background);border-color:var(--danger);font-weight:600}
+button:disabled{opacity:.5;cursor:default}
+.sub{color:var(--muted-foreground);font-size:12px}
+.ok{color:var(--success);font-weight:600}.bad{color:var(--danger);font-weight:600}
+.list{grid-row:1/3;border-right:1px solid var(--border);padding:12px 8px;overflow:auto}
+.list h2{font-size:12.5px;margin:0 8px 8px;color:var(--muted-foreground);font-weight:600}
+.item{display:block;width:100%;height:auto;text-align:left;background:none;border-color:transparent;padding:7px 8px;white-space:normal}
+.item b{display:block;font-weight:600}.item[aria-current=true]{background:var(--muted)}
+.head{padding:12px 16px;display:flex;flex-wrap:wrap;gap:8px;align-items:center;border-bottom:1px solid var(--border)}
+.head h1{font-size:17px;margin:0;line-height:1.3}.head .t{flex:1;min-width:180px}
+.pick{display:none}
+.head{grid-column:2;grid-row:1}.main{grid-column:2;grid-row:2;overflow:auto;padding:16px;display:flex;flex-direction:column;gap:16px;min-width:0}
+.note{border:1px solid var(--border);border-radius:var(--radius);background:var(--card);padding:14px 16px}
+.note h2{font-size:14px;margin:0 0 6px}.note p{margin:0 0 10px;max-width:68ch}.note .acts{display:flex;gap:8px;flex-wrap:wrap}
+dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 16px;margin:0 0 12px}dt{color:var(--muted-foreground)}dd{margin:0}
+.cols{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px;align-items:start}
+.scenes{list-style:none;margin:0;padding:0;border:1px solid var(--border);border-radius:var(--radius);background:var(--card);overflow:hidden}
+.scenes li+li{border-top:1px solid var(--border)}
+.scene{width:100%;height:auto;border:0;border-radius:0;background:none;text-align:left;padding:9px 12px;display:grid;grid-template-columns:20px minmax(0,1fr) auto;gap:8px;white-space:normal}
+.scene[aria-pressed=true]{background:var(--muted)}
+.scene .sub{display:block}
+.shot{border:1px solid var(--border);border-radius:var(--radius);background:var(--card);padding:12px}
+.shot h2{font-size:14px;margin:0 0 8px}.shot p{margin:8px 0 0;overflow-wrap:anywhere}
+.pic{aspect-ratio:16/10;border-radius:4px;background:var(--muted);display:grid;grid-template-rows:minmax(0,1fr);overflow:hidden}
+.pic img{width:100%;height:100%;object-fit:contain;min-height:0}
+.pic.none{display:grid;grid-template-rows:1fr;place-items:center;color:var(--muted-foreground)}
+h2.sec{font-size:14px;margin:0 0 6px}
+table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:7px 10px 7px 0;border-bottom:1px solid var(--border);font-weight:400}th{color:var(--muted-foreground);font-size:12px}
+td{font-variant-numeric:tabular-nums;word-break:keep-all;overflow-wrap:anywhere}td:first-child,td:last-child,th{white-space:nowrap}
+.alert{color:var(--danger);font-weight:600;margin:0;overflow-wrap:anywhere}
+.note{overflow-wrap:anywhere}.note td:nth-child(3){white-space:nowrap}
+@media(max-width:760px){
+ body{grid-template-columns:minmax(0,1fr)}.head,.main{grid-column:1}.list{display:none}
+ .pick{display:block;flex:1 0 100%;font-weight:600;min-width:0}.head{padding:10px 12px}.head h1{display:none}.head .t{flex:1 0 100%}
+ button,select{height:40px}.head button,.head select:not(.pick){flex:1}
+ .main{padding:12px}.cols{grid-template-columns:minmax(0,1fr)}
+ .hide{display:none}
+}
+</style></head><body>
+<nav class="list" aria-label="시나리오 목록"><h2>시나리오</h2><div id="items"></div></nav>
+<header class="head" id="head" hidden></header>
+<main class="main" id="main"></main>
+<script type="module" src="app.js"></script>
+</body></html>
