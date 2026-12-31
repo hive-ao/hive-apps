@@ -44,6 +44,9 @@
 
 - `do`: `open` `window` `click` `double_click` `right_click` `type` `shortcut` `scroll` `drag` `wait` `read` `key`
 - `target`(·`to`): `name:<접근성 이름>`, `role:<역할>`, `role:<역할>[이름]`, `text:<보이는 글자>`, `image:<그림 이름>`. 배열이면 앞에서부터 찾는다. 좌표로는 누르지 않는다.
+- `scroll`: `{"do": "scroll", "target": "role:AXScrollArea", "dy": 10}`. `dx`·`dy` 는 움직일 줄 수(수)다. 둘 다 없으면 `dy` 5. `target` 은 없어도 된다.
+- `wait`: `{"do": "wait", "seconds": 3}` 은 3초 기다린다(없으면 1초). `{"do": "wait", "target": "text:완료", "seconds": 30}` 은 대상이 보일 때까지 기다리고 `seconds` 가 상한이다(없으면 10초). `seconds` 는 0보다 크고 60 이하인 수다.
+- `window`: `{"do": "window", "value": "메모"}`. `value` 는 고를 창 제목의 일부(빈 글은 안 된다). 없으면 장면의 `window` 를 쓴다.
 - `expect`: 장면 끝에 있어야 할 대상. `!` 를 붙이면 없어야 한다.
 - `writes`: 보내기·지우기·관리자 일처럼 되돌릴 수 없는 장면에 `{"kind": "send|delete|admin", "to": "..."}`. 빠뜨리면 안 된다.
 - `rewrite: true`: 검증 재생에서도 그 `writes` 장면을 실제로 한다(보내기 허락이 필요하다).

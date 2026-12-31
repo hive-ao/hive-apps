@@ -62,6 +62,19 @@ test('저장 검사: writes 없는 보내기·지우기, 좌표, 적어 넣은 �
   await assert.rejects(save({ do: [{ do: 'click', target: 'image:none' }] }), /그림이 없다/);
 });
 
+test('저장 검사: scroll 의 dx·dy, wait 의 seconds, window 의 value', async (t) => {
+  const { app } = await setup(t);
+  const save = (step) => app.call('scenario_save', { scenario: { title: 't', apps: [EDITOR], scenes: [{ id: 'a', app: EDITOR, do: [step] }] } });
+  for (const seconds of ['3', 0, -1, 61, null]) await assert.rejects(save({ do: 'wait', seconds }), /seconds/);
+  await assert.rejects(save({ do: 'scroll', dx: '1' }), /dx/);
+  await assert.rejects(save({ do: 'scroll', dy: '5' }), /dy/);
+  for (const value of ['', '  ', 3]) await assert.rejects(save({ do: 'window', value }), /value/);
+  for (const step of [
+    { do: 'scroll' }, { do: 'scroll', dx: -2, dy: 1.5 }, { do: 'wait' }, { do: 'wait', seconds: 0.5 },
+    { do: 'wait', target: 'text:완료', seconds: 60 }, { do: 'window' }, { do: 'window', value: '메모' },
+  ]) await assert.doesNotReject(save(step));
+});
+
 test('앱 동작만으로 만들어 재생한다: look → clip → scene_try → save → play', async (t) => {
   const { hive, app, save, done, ended } = await setup(t);
   hive.reply = (command) => (command.cmd === 'clip' ? { result: { png: PNG } } : undefined);

@@ -89,6 +89,14 @@ export function checkScenario(scenario) {
       if (step.do === 'drag' || step.to !== undefined) checkTargets(step.to, here);
       if (step.do === 'type' && typeof step.value !== 'string') fail(here, 'value 가 없다');
       if (step.do === 'shortcut' && !isText(step.keys)) fail(here, 'keys 가 없다');
+      // 엔진은 숫자가 아닌 값을 거르지 않고 손에 넘긴다 — 저장에서 막는다.
+      if (step.do === 'scroll') {
+        for (const field of ['dx', 'dy']) if (step[field] !== undefined && !Number.isFinite(step[field])) fail(here, `${field} 는 수다`);
+      }
+      if (step.do === 'wait' && step.seconds !== undefined && !(Number.isFinite(step.seconds) && step.seconds > 0 && step.seconds <= 60)) {
+        fail(here, 'seconds 는 0보다 크고 60 이하인 수다');
+      }
+      if (step.do === 'window' && step.value !== undefined && !isText(step.value)) fail(here, 'value 는 고를 창 제목의 일부(빈 글이 아닌 글)다');
       if (step.do === 'key') {
         if (step.value !== undefined) fail(here, '키 값은 적지 않는다 — keyName 만 적는다');
         if (!KEY_NAME.test(step.keyName ?? '')) fail(here, 'keyName 은 DESKTOP_ 으로 시작하는 대문자 키 이름이다');
