@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>데스크톱 재생기 앱 시안</title>
-<meta name="description" content="하이브 데스크톱 재생기 앱 화면 시안. 시나리오 목록, PC 고르기, 재생과 멈춤, 장면별 결과, 허락, 권한 안내. 실제로 조작하지는 않는다.">
+<meta name="description" content="하이브 데스크톱 재생기 앱 화면 시안. 시나리오 목록, PC 고르기, 재생과 멈춤, 장면별 결과, 허락 기다리기와 거두기, 권한 안내. 실제로 조작하지는 않는다.">
 <style>
 :root{color-scheme:light;--background:oklch(.985 .002 247);--foreground:oklch(.21 .03 264);--card:oklch(1 0 0);--primary:oklch(.55 .2 264);--primary-foreground:oklch(.985 0 0);--muted:oklch(.96 .005 247);--muted-foreground:oklch(.5 .02 257);--border:oklch(.9 .006 247);--success:oklch(.5 .14 149);--danger:oklch(.54 .2 27);--radius:.5rem}
 @media(prefers-color-scheme:dark){:root{color-scheme:dark;--background:oklch(.17 .02 264);--foreground:oklch(.97 .003 247);--card:oklch(.21 .025 264);--primary:oklch(.68 .17 264);--primary-foreground:oklch(.17 .02 264);--muted:oklch(.27 .025 264);--muted-foreground:oklch(.72 .02 257);--border:oklch(.32 .02 264);--success:oklch(.75 .15 149);--danger:oklch(.72 .17 25)}}
@@ -40,7 +40,7 @@ dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 16px;margin:0 0
 .pic.none{display:grid;grid-template-rows:1fr;place-items:center;color:var(--muted-foreground)}
 h2.sec{font-size:14px;margin:0 0 6px}
 table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:7px 10px 7px 0;border-bottom:1px solid var(--border);font-weight:400}th{color:var(--muted-foreground);font-size:12px}
-td{font-variant-numeric:tabular-nums}
+td{font-variant-numeric:tabular-nums;word-break:keep-all;overflow-wrap:anywhere}td:first-child,td:last-child,th{white-space:nowrap}
 @media(max-width:760px){
  body{grid-template-columns:minmax(0,1fr)}.demo{grid-column:1;padding:6px 12px}.list{display:none}
  .pick{display:block;flex:1 0 100%;font-weight:600;min-width:0}.head{padding:10px 12px}.head h1{display:none}.head .t{flex:1 0 100%}
@@ -62,7 +62,8 @@ const SC=[
  ['내용을 복사한다','텍스트 편집기','이번 주 보고\n\n(모두 선택됨)'],
  ['대화방을 연다','메시지','대화방 목록\n\n디자인 모임\n점심 모임'],
  ['보고를 보낸다','메시지','팀 대화방\n\n이번 주 보고 …',true]];
-let state='done',sel=2,item=0;
+let state='done',sel=2,item=0,del=false;
+let GR=[['앱 다루기','맥북 프로의 텍스트 편집기'],['앱 다루기','맥북 프로의 메시지'],['보내기','팀 대화방에 보고서 글 전체']];
 const RES={done:['통과','통과','실패','하지 않음'],run:['통과','통과','하는 중','기다림'],stopped:['통과','멈춤','하지 않음','하지 않음']};
 const WHY={done:'「팀 대화방」을 찾지 못해 누르지 않고 멈췄다. 이름, 보이는 글자, 저장해 둔 그림 순서로 찾았다.',stopped:'그 PC에서 Esc를 눌러 멈췄다.'};
 const cls=r=>r==='통과'?'ok':r==='실패'||r==='멈춤'?'bad':'sub';
@@ -79,7 +80,13 @@ function head(){
 }
 const NOTE={
  run:'<section class="note"><h2>맥북 프로에서 재생 중</h2><p>세 번째 장면을 하고 있다. 위의 멈춤을 누르거나 그 PC에서 Esc를 누르면 멈춘다. 그 PC를 쓰는 사람이 있으면 잠시 손을 뗄 때까지 기다린다.</p></section>',
- ask:'<section class="note"><h2>처음 한 번 허락이 필요하다</h2><p>이 시나리오는 메시지를 실제로 보낸다. 내용, 받는 사람, 앱이 바뀌면 다시 묻는다.</p><dl><dt>하는 일</dt><dd>보내기</dd><dt>받는 사람</dt><dd>팀 대화방</dd><dt>앱</dt><dd>메시지 (맥북 프로)</dd><dt>내용</dt><dd>보고서 파일의 글 전체</dd></dl><div class="acts"><button class="go" id="allow">허락하고 재생</button><button id="deny">허락하지 않음</button></div><p class="sub" style="margin:10px 0 0">「검증만 하기」는 보내는 장면을 건너뛰므로 이 허락 없이 된다.</p></section>',
+ ask:`<section class="note"><h2>하이브에서 허락을 기다린다</h2><p>아래 허락을 하이브 결정으로 물었다. 모두 허락하면 재생이 시작된다. 허락은 처음 한 번만 받고, 내용이나 받는 사람, 앱이 바뀌면 다시 묻는다.</p>
+ <table aria-label="기다리는 허락"><thead><tr><th>허락</th><th>내용</th><th>상태</th></tr></thead><tbody>
+ <tr><td>앱 다루기</td><td>맥북 프로에서 메시지 앱을 읽고 누른다</td><td class="ok">허락함</td></tr>
+ <tr><td>보내기</td><td>메시지 앱으로 팀 대화방에 보고서 글 전체를 보낸다</td><td>기다림</td></tr>
+ <tr><td>키 넣기</td><td>MESSENGER_PASSWORD를 메시지 앱에 넣는다</td><td>기다림</td></tr></tbody></table>
+ <div class="acts" style="margin-top:12px"><button class="go" id="open">결정 열기</button><button id="cancel">재생 취소</button></div>
+ <p class="sub" style="margin:10px 0 0">「검증만 하기」는 보내는 장면을 건너뛰어 보내기 허락이 없어도 된다. 앱과 키 허락은 필요하다.</p></section>`,
  perm:'<section class="note"><h2>맥북 프로에서 권한 두 개를 켜야 한다</h2><p>그 PC의 시스템 설정에서 「개인정보 보호 및 보안」을 열고 DesktopHand를 켠다. 목록에 이름이 없으면 아래 단추로 권한을 먼저 요청한다.</p><dl><dt>손쉬운 사용</dt><dd class="ok">켜짐</dd><dt>화면 및 시스템 오디오 녹음</dt><dd class="bad">꺼짐</dd></dl><div class="acts"><button>권한 요청하기</button><button id="again">다시 확인</button></div></section>',
  os:'<section class="note"><h2>작업용 PC에서는 재생할 수 없다</h2><p>지금은 macOS에서만 된다. 이 PC는 Windows다. 위에서 다른 PC를 고른다.</p></section>',
  empty:'<section class="note"><h2>아직 시나리오가 없다</h2><p>하이브 세션에 「메모 앱에서 글을 저장하는 시나리오를 만들어 줘」처럼 말하면, 세션이 화면을 보며 장면을 적어 여기에 저장한다.</p></section>'};
@@ -96,13 +103,17 @@ function ui(){
   <section><h2 class="sec">실행 기록</h2><table><thead><tr><th>시각</th><th>PC</th><th class="hide">종류</th><th>결과</th></tr></thead><tbody>
   <tr><td>오늘 09:00</td><td>맥북 프로</td><td class="hide">재생</td><td class="${state==='stopped'?'bad':state==='run'?'sub':'bad'}">${state==='stopped'?'Esc로 멈춤':state==='run'?'재생 중':'3번 장면에서 실패'}</td></tr>
   <tr><td>12월 24일 09:00</td><td>맥북 프로</td><td class="hide">재생</td><td class="ok">통과</td></tr>
-  <tr><td>12월 23일 17:20</td><td>맥북 프로</td><td class="hide">검증</td><td class="ok">통과, 1개 건너뜀</td></tr></tbody></table></section><div><button ${state==='run'?'disabled':''}>시나리오 지우기</button></div>`;
+  <tr><td>12월 23일 17:20</td><td>맥북 프로</td><td class="hide">검증</td><td class="ok">통과, 1개 건너뜀</td></tr></tbody></table></section><section><h2 class="sec">준 허락</h2><table aria-label="준 허락"><tbody>${GR.map((g,i)=>`<tr><td>${g[0]}</td><td>${g[1]}</td><td style="text-align:right"><button class="revoke" data-i="${i}" aria-label="${g[1]} 허락 거두기">거두기</button></td></tr>`).join('')||'<tr><td class="sub">준 허락이 없다</td></tr>'}</tbody></table><p class="sub">거두면 다음 재생부터 다시 묻는다. 그 허락으로 도는 재생은 멈춘다.</p></section>
+  <div>${del?'<section class="note" role="group" aria-label="지우기 확인"><h2>이 시나리오를 지울까?</h2><p>장면, 저장해 둔 그림, 실행 기록이 함께 지워지고 되살릴 수 없다.</p><div class="acts"><button class="halt" id="delyes">지우기</button><button id="delno">그대로 두기</button></div></section>':`<button id="del" ${state==='run'?'disabled':''}>시나리오 지우기</button>`}</div>`;
  }
  $('main').innerHTML=html;
  document.querySelectorAll('.scene').forEach(b=>b.onclick=()=>{sel=+b.dataset.i;ui()});
- const on=(id,to)=>{const e=$(id);if(e)e.onclick=()=>set(to)};on('allow','run');on('deny','done');on('again','done');
+ document.querySelectorAll('.revoke').forEach(b=>b.onclick=()=>{GR.splice(+b.dataset.i,1);if(state==='run')set('stopped');else ui()});
+ const ask=(id,v)=>{const e=$(id);if(e)e.onclick=()=>{del=v;ui()}};ask('del',true);ask('delno',false);
+ const y=$('delyes');if(y)y.onclick=()=>{del=false;set('empty')};
+ const on=(id,to)=>{const e=$(id);if(e)e.onclick=()=>set(to)};on('open','run');on('cancel','done');on('again','done');
 }
-function set(v){state=v;$('state').value=v;sel=v==='stopped'?1:2;ui()}
+function set(v){state=v;del=false;$('state').value=v;sel=v==='stopped'?1:2;ui()}
 $('state').onchange=e=>set(e.target.value);
 if(location.hash)set(location.hash.slice(1));else ui();
 </script></body></html>
