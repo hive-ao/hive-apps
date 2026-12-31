@@ -17,5 +17,7 @@ if [ -n "${HIVE_APP_API:-}" ]; then
   model_key="$(node "$PWD/scripts/editor-key.mjs" || true)"
   [ -n "$model_key" ] && export VIDEO_EDITOR_API_KEY="$model_key"
   unset model_key
+  # 키가 없을 때 채팅 칸에 보일 할 일 — 본체는 하이브를 모른다. 키가 있으면 본체가 쓰지 않는다.
+  export VIDEO_EDITOR_KEY_HELP="설정 › 하이브 › 키에서 영상 편집기 앱 범위에 VIDEO_EDITOR_API_KEY를 넣고 앱을 다시 시작한다"
 fi
 exec bin/video mcp --with-http --base .

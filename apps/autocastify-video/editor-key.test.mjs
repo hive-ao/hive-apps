@@ -292,3 +292,21 @@ test("하이브 밖에서는 키를 읽지 않고 전과 같이 뜬다", { skip 
   const { output } = await withApp(null, {}, works);
   assert.ok(!output.includes("editor-key"), output);
 });
+
+// 아래 시험은 엔진 없이 돈다 — 엔진 자리에 받은 환경 값을 찍는 가짜를 둔다.
+test("키가 없을 때의 할 일 글은 하이브 앱으로 뜰 때만 준다", () => {
+  const dir = mkdtempSync(join(tmpdir(), "editor-key-help-"));
+  try {
+    mkdirSync(join(dir, "scripts"));
+    mkdirSync(join(dir, "bin"));
+    for (const f of ["hive-app.sh", "core-link.mjs", "editor-key.mjs"]) copyFileSync(join(here, f), join(dir, "scripts", f));
+    writeFileSync(join(dir, "bin", "video"), "#!/bin/sh\nenv\n", { mode: 0o755 });
+    const run = (env) => execFileSync("bash", [join(dir, "scripts", "hive-app.sh")], { env: { PATH: process.env.PATH, ...env }, stdio: ["ignore", "pipe", "ignore"] }).toString();
+    const help = /^VIDEO_EDITOR_KEY_HELP=(.*)$/m;
+
+    assert.equal(run({ HIVE_APP_API: "http://127.0.0.1:1", HIVE_APP_TOKEN: "t" }).match(help)?.[1], "설정 › 하이브 › 키에서 영상 편집기 앱 범위에 VIDEO_EDITOR_API_KEY를 넣고 앱을 다시 시작한다");
+    assert.doesNotMatch(run({}), help);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
