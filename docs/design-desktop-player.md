@@ -124,10 +124,11 @@ flowchart LR
 | `status` | — | 권한 두 개, 까닭, 도는 재생 |
 | `request` | `which` | 권한 요청 결과. 켜는 것은 사람이다 |
 | `look` | `apps`, `app`, `window?`, `menu?` | 고른 창의 접근성 이름과 보이는 글자. 메뉴는 `menu`가 참일 때만 |
-| `clip` | `apps`, `app`, `window?`, `rect` | 작은 그림 PNG(base64) |
+| `clip` | `apps`, `app`, `window?`, `rect` | `{ png }`. 작은 그림 PNG(base64) |
 | `play` | `run`, `scenario`, `images`, `skip`, `only?`, `keys` | 받았다는 답. 이미 돌고 있으면 `busy`로 거절한다 |
 | `stop` | `run` | 멈췄다는 답 |
 
+- `rect`는 창의 왼쪽 위를 원점으로 한 `{ x, y, width, height }`이고 단위는 점이다(픽셀이 아니다). `run`은 콘솔이 만든 글 id이고, 코어는 소식에 그대로 싣는다. 콘솔은 `status`·`request` 결과를 고치지 않고 세션에 돌려준다.
 - `images`는 그림 이름과 PNG(base64)의 짝이다. `skip`은 건너뛸 장면 id, `only`는 하나만 해 볼 장면 id다. `keys`는 키 이름과 `{ app, value }`의 짝이다.
 - `event`는 `scene`과 `done` 둘이다. `scene`은 장면마다 `scene`(id), `outcome`(`passed` `failed` `skipped`), `error?`, `found?`(무엇으로 찾았나), `shot?`(PNG base64), `texts?`(`read`가 읽은 글)를 싣는다. `done`은 `outcome`(`passed` `failed` `stopped`), `by?`(`esc` `button`), `error?`를 싣는다.
 - 코어는 허락을 모른다. 콘솔이 허락을 확인한 뒤에만 `play`를 보낸다. `apps` 밖의 앱을 거절하는 일과 키를 넣을 창을 확인하는 일은 코어와 손이 한다. 콘솔이 틀려도 막히게 하려는 것이다.
