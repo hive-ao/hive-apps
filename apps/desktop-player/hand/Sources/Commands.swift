@@ -39,6 +39,7 @@ final class Commands {
       case "secure_field": reply(.success(try secureField(request)))
       case "shot": shot(request, reply)
       case "esc": try listenEsc(request, reply)
+      case "post_key": reply(.success(try postKey(request)))
       default: reply(.failure(Failure("모르는 명령")))
       }
     } catch let failure as Failure {
@@ -239,6 +240,27 @@ final class Commands {
         reply(.failure(Failure(error.localizedDescription)))
       }
     }
+  }
+
+  /**
+   * Esc 듣기를 재는 키 하나를 보낸다. 보낼 수 있는 키는 esc 와 대조용 f19 뿐이고,
+   * 텍스트 편집기의 시험 창이 앞일 때만 보낸다. 대상은 요청이 바꿀 수 없다.
+   */
+  private func postKey(_ request: [String: Any]) throws -> [String: Any] {
+    let allowed: [String: CGKeyCode] = ["esc": 53, "f19": 80]
+    let key = request["key"] as? String ?? ""
+    guard let code = allowed[key] else { throw Failure("key 는 esc 나 f19 다") }
+    let application = try target(["app": "com.apple.TextEdit"])
+    let source = CGEventSource(stateID: .combinedSessionState)
+    let events = [true, false].compactMap { CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: $0) }
+    guard events.count == 2 else { throw Failure("키 이벤트를 만들지 못했다") }
+    try requireFront(application, ["window": "desktop-probe"])
+    let before = front()
+    for event in events {
+      event.flags = []
+      event.post(tap: .cghidEventTap)
+    }
+    return ["sent_key": key, "front": before]
   }
 
   /** seconds 동안 다른 앱에서 누른 Esc 를 기다린다. */

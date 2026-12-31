@@ -27,6 +27,11 @@ const ACTIONS = {
   'probe.type': { description: '텍스트 편집기 시험 창에 글자를 넣는다', properties: { text }, required: ['text'] },
   'probe.shot': { read: true, description: '텍스트 편집기 창을 찍고 크기만 돌려준 뒤 지운다' },
   'probe.esc': { read: true, description: '다른 앱에서 누른 Esc 를 기다린다', properties: { seconds: { type: 'number' } } },
+  'probe.esc_pair': {
+    description: '손 하나가 Esc 를 듣는 동안 다른 손이 텍스트 편집기 시험 창에 키를 보낸다. f19 는 대조용이다',
+    properties: { key: { type: 'string', enum: ['esc', 'f19'] } },
+    required: ['key'],
+  },
   'probe.password': {
     description: '시스템 인증 창을 띄우고 가짜 글자를 넣어 본 뒤 취소한다. 진짜 비밀번호를 넣지 않는다',
     properties: { fake_text: text },

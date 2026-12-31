@@ -9,5 +9,5 @@
   "permissions": ["core"],
   "requires": ["node"],
   "keys": [],
-  "actions_write": ["probe.press", "probe.type", "probe.password"]
+  "actions_write": ["probe.press", "probe.type", "probe.esc_pair", "probe.password"]
 }
